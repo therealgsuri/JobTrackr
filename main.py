@@ -12,6 +12,7 @@ import time
 import re
 from bs4 import BeautifulSoup
 from urllib.parse import urljoin, urlparse
+from email_validator import validate_email, EmailNotValidError
 
 # Configure logging
 logging.basicConfig(
@@ -334,6 +335,436 @@ def mark_jobs_as_notified(user_id, job_ids):
         logger.error(f"Error marking jobs as notified for user {user_id}: {e}")
         db.rollback()
         raise
+
+# Email notification functions
+def get_replit_auth_token():
+    """Get Replit authentication token from environment."""
+    repl_identity = os.environ.get('REPL_IDENTITY')
+    web_repl_renewal = os.environ.get('WEB_REPL_RENEWAL')
+    
+    if repl_identity:
+        return f"repl {repl_identity}"
+    elif web_repl_renewal:
+        return f"depl {web_repl_renewal}"
+    else:
+        raise ValueError("No authentication token found. Please ensure you're running in Replit environment.")
+
+def send_email_via_replit(to_email, subject, html_content, text_content=None):
+    """Send email using Replit Mail service."""
+    try:
+        # Validate email address
+        validate_email(to_email)
+        
+        auth_token = get_replit_auth_token()
+        
+        payload = {
+            "to": to_email,
+            "subject": subject,
+            "html": html_content
+        }
+        
+        if text_content:
+            payload["text"] = text_content
+        
+        response = requests.post(
+            "https://connectors.replit.com/api/v2/mailer/send",
+            headers={
+                "Content-Type": "application/json",
+                "X_REPLIT_TOKEN": auth_token,
+            },
+            json=payload,
+            timeout=30
+        )
+        
+        if not response.ok:
+            error_data = response.json() if response.content else {"message": "Unknown error"}
+            raise Exception(f"Failed to send email: {error_data.get('message', 'Unknown error')}")
+        
+        result = response.json()
+        logger.info(f"Email sent successfully to {to_email}: {result.get('messageId', 'No message ID')}")
+        return result
+        
+    except EmailNotValidError as e:
+        logger.error(f"Invalid email address {to_email}: {e}")
+        raise
+    except Exception as e:
+        logger.error(f"Error sending email to {to_email}: {e}")
+        raise
+
+def generate_html_email(template_type, data):
+    """Generate HTML email content based on template type and data.
+    
+    Args:
+        template_type: 'instant_alert' or 'daily_summary'
+        data: Dictionary containing email data (jobs, user info, etc.)
+    
+    Returns:
+        tuple: (html_content, text_content)
+    """
+    
+    if template_type == 'instant_alert':
+        return generate_instant_alert_html(data)
+    elif template_type == 'daily_summary':
+        return generate_daily_summary_html(data)
+    else:
+        raise ValueError(f"Unknown template type: {template_type}")
+
+def generate_instant_alert_html(data):
+    """Generate HTML for instant job alert email."""
+    jobs = data.get('jobs', [])
+    user_name = data.get('user_name', 'Job Seeker')
+    
+    html_template = f"""
+    <!DOCTYPE html>
+    <html>
+    <head>
+        <meta charset="utf-8">
+        <meta name="viewport" content="width=device-width, initial-scale=1">
+        <title>New Product Manager Jobs Found!</title>
+        <style>
+            body {{ font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif; margin: 0; padding: 20px; background-color: #f8f9fa; }}
+            .container {{ max-width: 600px; margin: 0 auto; background-color: white; border-radius: 8px; overflow: hidden; box-shadow: 0 2px 10px rgba(0,0,0,0.1); }}
+            .header {{ background: linear-gradient(135deg, #dc2626 0%, #ef4444 100%); color: white; padding: 30px 20px; text-align: center; }}
+            .header h1 {{ margin: 0; font-size: 24px; font-weight: 600; }}
+            .header p {{ margin: 10px 0 0 0; opacity: 0.9; }}
+            .content {{ padding: 30px 20px; }}
+            .job-card {{ background: #f8f9fa; border: 1px solid #e9ecef; border-radius: 8px; padding: 20px; margin-bottom: 20px; }}
+            .job-title {{ font-size: 18px; font-weight: 600; color: #1f2937; margin-bottom: 8px; }}
+            .job-title a {{ color: #1f2937; text-decoration: none; }}
+            .job-title a:hover {{ color: #dc2626; }}
+            .company-info {{ color: #6b7280; margin-bottom: 12px; }}
+            .job-details {{ display: flex; flex-wrap: wrap; gap: 12px; margin-bottom: 16px; }}
+            .detail-badge {{ background: #e5e7eb; color: #374151; padding: 4px 12px; border-radius: 20px; font-size: 14px; display: flex; align-items: center; gap: 4px; }}
+            .detail-badge.remote {{ background: #dcfce7; color: #166534; }}
+            .detail-badge.salary {{ background: #fef3c7; color: #92400e; }}
+            .apply-button {{ background: linear-gradient(135deg, #10b981 0%, #059669 100%); color: white; padding: 12px 24px; border: none; border-radius: 6px; font-size: 16px; font-weight: 600; cursor: pointer; text-decoration: none; display: inline-block; }}
+            .apply-button:hover {{ transform: translateY(-1px); box-shadow: 0 4px 12px rgba(16, 185, 129, 0.3); }}
+            .footer {{ background: #f8f9fa; padding: 20px; text-align: center; color: #6b7280; font-size: 14px; }}
+            .stats {{ background: #eff6ff; border: 1px solid #dbeafe; border-radius: 8px; padding: 20px; margin-bottom: 20px; text-align: center; }}
+            .stats h3 {{ margin: 0 0 10px 0; color: #1e40af; }}
+        </style>
+    </head>
+    <body>
+        <div class="container">
+            <div class="header">
+                <h1>🚀 New PM Jobs Alert!</h1>
+                <p>Fresh Product Manager opportunities just discovered</p>
+            </div>
+            
+            <div class="content">
+                <div class="stats">
+                    <h3>{len(jobs)} New Job{'' if len(jobs) == 1 else 's'} Found</h3>
+                    <p>Hello {user_name}! We found new Product Manager positions that match your criteria.</p>
+                </div>
+    """
+    
+    # Add job cards
+    for job in jobs:
+        location_icon = "🏠" if any(word in job.get('location', '').lower() for word in ['remote', 'wfh', 'work from home']) else "📍"
+        salary_info = f"💰 {job.get('salary', 'Salary not listed')}" if job.get('salary') else ""
+        
+        html_template += f"""
+                <div class="job-card">
+                    <div class="job-title">
+                        <a href="{job.get('apply_link', '#')}" target="_blank">{job.get('job_title', 'Product Manager')}</a>
+                    </div>
+                    <div class="company-info">
+                        <strong>{job.get('company', 'Company')}</strong> • {job.get('industry', 'Technology')}
+                    </div>
+                    <div class="job-details">
+                        <div class="detail-badge{'  remote' if location_icon == '🏠' else ''}">
+                            {location_icon} {job.get('location', 'Location not specified')}
+                        </div>
+        """
+        
+        if salary_info:
+            html_template += f"""
+                        <div class="detail-badge salary">
+                            {salary_info}
+                        </div>
+            """
+            
+        html_template += f"""
+                    </div>
+                    <a href="{job.get('apply_link', '#')}" target="_blank" class="apply-button">Apply Now →</a>
+                </div>
+        """
+    
+    html_template += """
+            </div>
+            
+            <div class="footer">
+                <p>You're receiving this because you have job monitoring enabled in your PM Job Monitor.</p>
+                <p>Keep hunting for your dream Product Manager role! 🎯</p>
+            </div>
+        </div>
+    </body>
+    </html>
+    """
+    
+    # Generate plain text version
+    text_content = f"""
+🚀 NEW PM JOBS ALERT!
+
+Hello {user_name}!
+
+We found {len(jobs)} new Product Manager job{'s' if len(jobs) != 1 else ''} that match your criteria:
+
+"""
+    
+    for i, job in enumerate(jobs, 1):
+        location_icon = "🏠" if any(word in job.get('location', '').lower() for word in ['remote', 'wfh', 'work from home']) else "📍"
+        salary_info = f" • 💰 {job.get('salary')}" if job.get('salary') else ""
+        
+        text_content += f"""
+{i}. {job.get('job_title', 'Product Manager')}
+   Company: {job.get('company', 'Company')} ({job.get('industry', 'Technology')})
+   Location: {location_icon} {job.get('location', 'Location not specified')}{salary_info}
+   Apply: {job.get('apply_link', 'Link not available')}
+
+"""
+    
+    text_content += """
+Keep hunting for your dream Product Manager role! 🎯
+
+---
+PM Job Monitor - Your automated job search assistant
+"""
+    
+    return html_template, text_content
+
+def generate_daily_summary_html(data):
+    """Generate HTML for daily summary email."""
+    jobs_by_age = data.get('jobs_by_age', {0: [], 1: [], 2: []})
+    user_name = data.get('user_name', 'Job Seeker')
+    total_jobs = sum(len(jobs) for jobs in jobs_by_age.values())
+    
+    html_template = f"""
+    <!DOCTYPE html>
+    <html>
+    <head>
+        <meta charset="utf-8">
+        <meta name="viewport" content="width=device-width, initial-scale=1">
+        <title>Daily PM Jobs Summary</title>
+        <style>
+            body {{ font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif; margin: 0; padding: 20px; background-color: #f8f9fa; }}
+            .container {{ max-width: 600px; margin: 0 auto; background-color: white; border-radius: 8px; overflow: hidden; box-shadow: 0 2px 10px rgba(0,0,0,0.1); }}
+            .header {{ background: linear-gradient(135deg, #2563eb 0%, #3b82f6 100%); color: white; padding: 30px 20px; text-align: center; }}
+            .header h1 {{ margin: 0; font-size: 24px; font-weight: 600; }}
+            .header p {{ margin: 10px 0 0 0; opacity: 0.9; }}
+            .content {{ padding: 30px 20px; }}
+            .summary-stats {{ display: grid; grid-template-columns: repeat(auto-fit, minmax(150px, 1fr)); gap: 15px; margin-bottom: 30px; }}
+            .stat-card {{ background: #f8f9fa; border: 1px solid #e9ecef; border-radius: 8px; padding: 20px; text-align: center; }}
+            .stat-number {{ font-size: 24px; font-weight: 700; color: #1e40af; margin-bottom: 5px; }}
+            .stat-label {{ color: #6b7280; font-size: 14px; }}
+            .age-section {{ margin-bottom: 30px; }}
+            .age-header {{ font-size: 18px; font-weight: 600; margin-bottom: 15px; padding-bottom: 8px; border-bottom: 2px solid #e5e7eb; }}
+            .age-header.today {{ color: #059669; border-bottom-color: #10b981; }}
+            .age-header.yesterday {{ color: #d97706; border-bottom-color: #f59e0b; }}
+            .age-header.older {{ color: #6b7280; border-bottom-color: #9ca3af; }}
+            .job-row {{ background: #f8f9fa; border: 1px solid #e9ecef; border-radius: 6px; padding: 15px; margin-bottom: 10px; }}
+            .job-title {{ font-weight: 600; color: #1f2937; }}
+            .job-title a {{ color: #1f2937; text-decoration: none; }}
+            .job-title a:hover {{ color: #2563eb; }}
+            .job-meta {{ color: #6b7280; font-size: 14px; margin-top: 5px; }}
+            .apply-link {{ background: #2563eb; color: white; padding: 6px 12px; border-radius: 4px; text-decoration: none; font-size: 12px; margin-top: 8px; display: inline-block; }}
+            .apply-link:hover {{ background: #1d4ed8; }}
+            .footer {{ background: #f8f9fa; padding: 20px; text-align: center; color: #6b7280; font-size: 14px; }}
+            .no-jobs {{ text-align: center; color: #6b7280; padding: 20px; font-style: italic; }}
+        </style>
+    </head>
+    <body>
+        <div class="container">
+            <div class="header">
+                <h1>📊 Daily Jobs Summary</h1>
+                <p>Your Product Manager job tracking report</p>
+            </div>
+            
+            <div class="content">
+                <div class="summary-stats">
+                    <div class="stat-card">
+                        <div class="stat-number">{total_jobs}</div>
+                        <div class="stat-label">Total Jobs</div>
+                    </div>
+                    <div class="stat-card">
+                        <div class="stat-number">{len(jobs_by_age.get(0, []))}</div>
+                        <div class="stat-label">New Today</div>
+                    </div>
+                    <div class="stat-card">
+                        <div class="stat-number">{len(jobs_by_age.get(1, []))}</div>
+                        <div class="stat-label">Yesterday</div>
+                    </div>
+                    <div class="stat-card">
+                        <div class="stat-number">{len(jobs_by_age.get(2, []))}</div>
+                        <div class="stat-label">Older</div>
+                    </div>
+                </div>
+    """
+    
+    # Add job sections by age
+    age_labels = {
+        0: ("🆕 Today's Jobs", "today"),
+        1: ("⏱️ Yesterday's Jobs", "yesterday"), 
+        2: ("📚 Older Jobs", "older")
+    }
+    
+    for age_key, (label, css_class) in age_labels.items():
+        jobs = jobs_by_age.get(age_key, [])
+        
+        html_template += f"""
+                <div class="age-section">
+                    <div class="age-header {css_class}">{label} ({len(jobs)})</div>
+        """
+        
+        if jobs:
+            for job in jobs:
+                location_icon = "🏠" if any(word in job.get('location', '').lower() for word in ['remote', 'wfh', 'work from home']) else "📍"
+                salary_info = f" • 💰 {job.get('salary')}" if job.get('salary') else ""
+                
+                html_template += f"""
+                    <div class="job-row">
+                        <div class="job-title">
+                            <a href="{job.get('link', '#')}" target="_blank">{job.get('title', 'Product Manager')}</a>
+                        </div>
+                        <div class="job-meta">
+                            {job.get('company_name', 'Company')} • {job.get('industry', 'Technology')} • {location_icon} {job.get('location', 'Location not specified')}{salary_info}
+                        </div>
+                        <a href="{job.get('link', '#')}" target="_blank" class="apply-link">Apply Now</a>
+                    </div>
+                """
+        else:
+            html_template += """
+                    <div class="no-jobs">No jobs in this category</div>
+            """
+            
+        html_template += """
+                </div>
+        """
+    
+    html_template += f"""
+            </div>
+            
+            <div class="footer">
+                <p>Good morning {user_name}! This is your daily PM job summary for the last 14 days.</p>
+                <p>Keep building your product management career! 🚀</p>
+            </div>
+        </div>
+    </body>
+    </html>
+    """
+    
+    # Generate plain text version
+    text_content = f"""
+📊 DAILY PM JOBS SUMMARY
+
+Good morning {user_name}!
+
+Here's your Product Manager job tracking report for the last 14 days:
+
+SUMMARY:
+• Total Jobs: {total_jobs}
+• New Today: {len(jobs_by_age.get(0, []))}
+• Yesterday: {len(jobs_by_age.get(1, []))}
+• Older: {len(jobs_by_age.get(2, []))}
+
+"""
+    
+    for age_key, (label, _) in age_labels.items():
+        jobs = jobs_by_age.get(age_key, [])
+        text_content += f"\n{label.upper()} ({len(jobs)}):\n"
+        text_content += "-" * 40 + "\n"
+        
+        if jobs:
+            for i, job in enumerate(jobs, 1):
+                location_icon = "🏠" if any(word in job.get('location', '').lower() for word in ['remote', 'wfh', 'work from home']) else "📍"
+                salary_info = f" • 💰 {job.get('salary')}" if job.get('salary') else ""
+                
+                text_content += f"""
+{i}. {job.get('title', 'Product Manager')}
+   {job.get('company_name', 'Company')} • {job.get('industry', 'Technology')}
+   {location_icon} {job.get('location', 'Location not specified')}{salary_info}
+   Apply: {job.get('link', 'Link not available')}
+"""
+        else:
+            text_content += "No jobs in this category.\n"
+    
+    text_content += """
+
+Keep building your product management career! 🚀
+
+---
+PM Job Monitor - Your automated job search assistant
+"""
+    
+    return html_template, text_content
+
+def send_instant_alert(user_email, new_jobs_list, user_name="Job Seeker"):
+    """Send instant alert email when new jobs are found.
+    
+    Args:
+        user_email: Recipient email address
+        new_jobs_list: List of new job dictionaries
+        user_name: User's name for personalization
+        
+    Returns:
+        bool: Success status
+    """
+    try:
+        if not new_jobs_list:
+            logger.info(f"No new jobs to alert {user_email}")
+            return True
+            
+        data = {
+            'jobs': new_jobs_list,
+            'user_name': user_name
+        }
+        
+        html_content, text_content = generate_html_email('instant_alert', data)
+        subject = f"🚀 {len(new_jobs_list)} New PM Job{'s' if len(new_jobs_list) != 1 else ''} Found!"
+        
+        result = send_email_via_replit(user_email, subject, html_content, text_content)
+        
+        logger.info(f"Instant alert sent to {user_email} for {len(new_jobs_list)} new jobs")
+        return True
+        
+    except Exception as e:
+        logger.error(f"Failed to send instant alert to {user_email}: {e}")
+        return False
+
+def send_daily_summary(user_email, jobs_by_age_dict, user_name="Job Seeker"):
+    """Send daily summary email with jobs grouped by age.
+    
+    Args:
+        user_email: Recipient email address  
+        jobs_by_age_dict: Dictionary with keys 0,1,2 containing job lists
+        user_name: User's name for personalization
+        
+    Returns:
+        bool: Success status
+    """
+    try:
+        total_jobs = sum(len(jobs) for jobs in jobs_by_age_dict.values())
+        
+        if total_jobs == 0:
+            logger.info(f"No jobs to summarize for {user_email}")
+            return True
+            
+        data = {
+            'jobs_by_age': jobs_by_age_dict,
+            'user_name': user_name
+        }
+        
+        html_content, text_content = generate_html_email('daily_summary', data)
+        subject = f"📊 Your Daily PM Jobs Summary - {total_jobs} Opportunities"
+        
+        result = send_email_via_replit(user_email, subject, html_content, text_content)
+        
+        logger.info(f"Daily summary sent to {user_email} with {total_jobs} total jobs")
+        return True
+        
+    except Exception as e:
+        logger.error(f"Failed to send daily summary to {user_email}: {e}")
+        return False
 
 # Popular companies pre-configured data
 POPULAR_COMPANIES = {
@@ -1242,6 +1673,176 @@ def mark_jobs_notified_api():
     except Exception as e:
         logger.error(f"Error marking jobs as notified: {e}")
         return jsonify({'success': False, 'error': 'Failed to mark jobs as notified'})
+
+@app.route('/api/notifications/instant-alert', methods=['POST'])
+@login_required
+def send_instant_alert_api():
+    """Send instant alert email with new jobs."""
+    try:
+        data = request.json
+        recipient_email = data.get('email')
+        new_jobs = data.get('jobs', [])
+        user_name = data.get('user_name', session.get('username', 'Job Seeker'))
+        
+        if not recipient_email:
+            # Use current user's email if not provided
+            user = get_user_by_id(session['user_id'])
+            recipient_email = user['email'] if user else None
+            
+        if not recipient_email:
+            return jsonify({'success': False, 'error': 'Email address is required'})
+        
+        if not new_jobs:
+            return jsonify({'success': False, 'error': 'No jobs provided'})
+        
+        success = send_instant_alert(recipient_email, new_jobs, user_name)
+        
+        if success:
+            return jsonify({
+                'success': True,
+                'message': f'Instant alert sent to {recipient_email}',
+                'jobs_count': len(new_jobs)
+            })
+        else:
+            return jsonify({'success': False, 'error': 'Failed to send instant alert'})
+            
+    except Exception as e:
+        logger.error(f"Error in instant alert API: {e}")
+        return jsonify({'success': False, 'error': 'Failed to send instant alert'})
+
+@app.route('/api/notifications/daily-summary', methods=['POST'])  
+@login_required
+def send_daily_summary_api():
+    """Send daily summary email with jobs grouped by age."""
+    try:
+        data = request.json
+        recipient_email = data.get('email')
+        user_name = data.get('user_name', session.get('username', 'Job Seeker'))
+        days = data.get('days', 14)
+        
+        if not recipient_email:
+            # Use current user's email if not provided
+            user = get_user_by_id(session['user_id'])
+            recipient_email = user['email'] if user else None
+            
+        if not recipient_email:
+            return jsonify({'success': False, 'error': 'Email address is required'})
+        
+        # Get jobs grouped by age
+        jobs_by_age = get_user_jobs(session['user_id'], days)
+        total_jobs = sum(len(jobs) for jobs in jobs_by_age.values())
+        
+        success = send_daily_summary(recipient_email, jobs_by_age, user_name)
+        
+        if success:
+            return jsonify({
+                'success': True,
+                'message': f'Daily summary sent to {recipient_email}',
+                'total_jobs': total_jobs,
+                'jobs_by_age_counts': {
+                    'today': len(jobs_by_age.get(0, [])),
+                    'yesterday': len(jobs_by_age.get(1, [])),
+                    'older': len(jobs_by_age.get(2, []))
+                }
+            })
+        else:
+            return jsonify({'success': False, 'error': 'Failed to send daily summary'})
+            
+    except Exception as e:
+        logger.error(f"Error in daily summary API: {e}")
+        return jsonify({'success': False, 'error': 'Failed to send daily summary'})
+
+@app.route('/api/notifications/test-email', methods=['POST'])
+@login_required 
+def test_email_api():
+    """Test email system with sample data."""
+    try:
+        data = request.json
+        recipient_email = data.get('email')
+        test_type = data.get('type', 'instant_alert')  # 'instant_alert' or 'daily_summary'
+        user_name = data.get('user_name', session.get('username', 'Test User'))
+        
+        if not recipient_email:
+            # Use current user's email if not provided
+            user = get_user_by_id(session['user_id'])
+            recipient_email = user['email'] if user else None
+            
+        if not recipient_email:
+            return jsonify({'success': False, 'error': 'Email address is required'})
+        
+        # Create sample test data
+        if test_type == 'instant_alert':
+            test_jobs = [
+                {
+                    'job_title': 'Senior Product Manager - Test',
+                    'company': 'Apple',
+                    'industry': 'Consumer Electronics',
+                    'location': 'Remote',
+                    'salary': '$140,000 - $180,000',
+                    'apply_link': 'https://jobs.apple.com/test-job-1'
+                },
+                {
+                    'job_title': 'Product Manager, iOS - Test',  
+                    'company': 'Google',
+                    'industry': 'Technology',
+                    'location': 'Mountain View, CA',
+                    'salary': '$150,000 - $200,000',
+                    'apply_link': 'https://careers.google.com/test-job-2'
+                }
+            ]
+            success = send_instant_alert(recipient_email, test_jobs, user_name)
+            message_type = 'instant alert'
+            
+        elif test_type == 'daily_summary':
+            test_jobs_by_age = {
+                0: [  # Today
+                    {
+                        'title': 'Senior Product Manager - Today Test',
+                        'company_name': 'Apple',
+                        'industry': 'Consumer Electronics',
+                        'location': 'Remote',
+                        'salary': '$140,000 - $180,000',
+                        'link': 'https://jobs.apple.com/test-today'
+                    }
+                ],
+                1: [  # Yesterday
+                    {
+                        'title': 'Product Manager, AI - Yesterday Test',
+                        'company_name': 'Google', 
+                        'industry': 'Technology',
+                        'location': 'San Francisco, CA',
+                        'salary': '$160,000 - $220,000',
+                        'link': 'https://careers.google.com/test-yesterday'
+                    }
+                ],
+                2: [  # Older
+                    {
+                        'title': 'Product Manager, Hardware - Older Test',
+                        'company_name': 'Meta',
+                        'industry': 'Social Media/VR',
+                        'location': 'Menlo Park, CA',
+                        'salary': '$150,000 - $200,000',  
+                        'link': 'https://www.metacareers.com/test-older'
+                    }
+                ]
+            }
+            success = send_daily_summary(recipient_email, test_jobs_by_age, user_name)
+            message_type = 'daily summary'
+        else:
+            return jsonify({'success': False, 'error': 'Invalid test type. Use "instant_alert" or "daily_summary"'})
+        
+        if success:
+            return jsonify({
+                'success': True,
+                'message': f'Test {message_type} email sent successfully to {recipient_email}',
+                'type': test_type
+            })
+        else:
+            return jsonify({'success': False, 'error': f'Failed to send test {message_type} email'})
+            
+    except Exception as e:
+        logger.error(f"Error in test email API: {e}")
+        return jsonify({'success': False, 'error': 'Failed to send test email'})
 
 @app.route('/api/companies/test-selectors', methods=['POST'])
 @login_required
