@@ -41,6 +41,18 @@ This is a production-ready Flask-based web application designed for monitoring P
 - **Duplicate Prevention**: Job tracking with `is_notified` flags to prevent repeat emails
 - **API Endpoints**: Three secure endpoints for instant alerts, daily summaries, and testing
 
+### Automated Scheduling System (✅ Production-Ready)
+- **APScheduler Integration**: BlockingScheduler with US/Eastern timezone support
+- **Hourly Job Monitoring**: Automated checks from 7am-10pm EST (16 checks/day)
+- **Daily Summary Delivery**: 7am EST comprehensive reports every morning
+- **Multi-User Support**: Processes all active users with valid email addresses
+- **Rate Limiting**: 1.5-second delays between company scrapes to prevent blocking
+- **Duplicate Detection**: Advanced job tracking prevents repeat notifications
+- **Graceful Shutdown**: Proper signal handling for clean termination
+- **Comprehensive Logging**: Detailed activity logs with emoji indicators for easy monitoring
+- **Error Resilience**: Individual user/company failures don't crash the entire system
+- **Smart Email Logic**: Only sends instant alerts when new jobs are found, skips empty summaries
+
 ## User Preferences
 
 Preferred communication style: Simple, everyday language.
@@ -84,6 +96,8 @@ Preferred communication style: Simple, everyday language.
 - **trafilatura**: Web content extraction for job scraping
 - **requests**: HTTP library for external API calls and email service integration
 - **beautifulsoup4**: HTML parsing for web scraping functionality
+- **APScheduler 3.11.0**: Advanced Python Scheduler for automated job monitoring
+- **pytz**: Timezone support for US/Eastern scheduling
 
 ### Database
 - **SQLite**: Embedded database engine (no external service required)

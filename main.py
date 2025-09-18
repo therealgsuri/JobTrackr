@@ -2,7 +2,9 @@ import sqlite3
 import logging
 import os
 import json
-from datetime import datetime
+import signal
+import sys
+from datetime import datetime, timedelta
 from functools import wraps
 from flask import Flask, render_template, render_template_string, g, request, session, redirect, url_for, flash, jsonify
 from werkzeug.security import generate_password_hash, check_password_hash
@@ -14,6 +16,9 @@ from bs4 import BeautifulSoup
 from urllib.parse import urljoin, urlparse
 from email_validator import validate_email, EmailNotValidError
 import html
+from apscheduler.schedulers.blocking import BlockingScheduler
+from apscheduler.triggers.cron import CronTrigger
+import pytz
 
 # Configure logging
 logging.basicConfig(
@@ -1993,6 +1998,274 @@ try:
             f.write('\ntrafilatura\nrequests\nlxml\n')
 except Exception:
     pass  # Ignore if file doesn't exist or can't be updated
+
+# ============================================================================
+# SCHEDULING SYSTEM
+# ============================================================================
+
+def get_all_active_users():
+    """Get all users with valid email addresses."""
+    try:
+        db = get_db()
+        cursor = db.execute('''
+            SELECT id, username, email 
+            FROM user_profiles 
+            WHERE email IS NOT NULL AND email != ''
+        ''')
+        users = cursor.fetchall()
+        return [{'id': user[0], 'username': user[1], 'email': user[2]} for user in users]
+    except Exception as e:
+        logger.error(f"Error getting active users: {e}")
+        return []
+
+def get_user_active_companies(user_id):
+    """Get all active companies for a specific user."""
+    try:
+        db = get_db()
+        cursor = db.execute('''
+            SELECT id, company_name, company_url, base_url, selectors
+            FROM user_companies 
+            WHERE user_id = ?
+        ''', (user_id,))
+        companies = cursor.fetchall()
+        
+        result = []
+        for company in companies:
+            try:
+                selectors = json.loads(company[4])
+                result.append({
+                    'id': company[0],
+                    'name': company[1],
+                    'url': company[2],
+                    'base_url': company[3],
+                    'selectors': selectors
+                })
+            except json.JSONDecodeError:
+                logger.error(f"Invalid selectors JSON for company {company[0]}")
+                continue
+        
+        return result
+    except Exception as e:
+        logger.error(f"Error getting user companies for user {user_id}: {e}")
+        return []
+
+def hourly_check_all_users():
+    """Check all users' companies for new PM jobs and send instant alerts."""
+    logger.info("🕐 Starting hourly job check for all users")
+    
+    try:
+        users = get_all_active_users()
+        logger.info(f"Found {len(users)} active users to check")
+        
+        total_new_jobs = 0
+        emails_sent = 0
+        
+        for user in users:
+            user_id = user['id']
+            username = user['username']
+            user_email = user['email']
+            
+            logger.info(f"Checking jobs for user: {username} ({user_email})")
+            
+            try:
+                companies = get_user_active_companies(user_id)
+                logger.info(f"User {username} has {len(companies)} companies to monitor")
+                
+                user_new_jobs = []
+                
+                for company in companies:
+                    try:
+                        logger.info(f"Scraping {company['name']} for user {username}")
+                        
+                        # Get jobs before scraping to detect new ones
+                        existing_jobs = get_existing_job_links(user_id, company['id'])
+                        
+                        # Scrape for new jobs
+                        scraped_jobs = scrape_company_jobs(company['url'], company['base_url'], company['selectors'])
+                        logger.info(f"Found {len(scraped_jobs)} jobs from {company['name']}")
+                        
+                        # Filter and save only new jobs
+                        new_jobs = []
+                        for job in scraped_jobs:
+                            # Create unique identifier for job
+                            job_key = f"{company['name']}|{job.get('title', '')}|{job.get('link', '')}"
+                            
+                            if job_key not in existing_jobs and job.get('title') and job.get('link'):
+                                # Save job to database
+                                job_id = save_job(user_id, company['id'], job, company['name'])
+                                if job_id:
+                                    job['id'] = job_id
+                                    job['company'] = company['name']
+                                    new_jobs.append(job)
+                        
+                        if new_jobs:
+                            logger.info(f"Found {len(new_jobs)} NEW jobs from {company['name']} for user {username}")
+                            user_new_jobs.extend(new_jobs)
+                        
+                        # Rate limiting: 1.5 second delay between companies
+                        time.sleep(1.5)
+                        
+                    except Exception as e:
+                        logger.error(f"Error scraping {company['name']} for user {username}: {e}")
+                        continue
+                
+                # Send instant alert if new jobs found
+                if user_new_jobs:
+                    total_new_jobs += len(user_new_jobs)
+                    logger.info(f"Sending instant alert to {username} with {len(user_new_jobs)} new jobs")
+                    
+                    try:
+                        success = send_instant_alert(user_email, user_new_jobs, username)
+                        if success:
+                            emails_sent += 1
+                            # Mark jobs as notified
+                            job_ids = [job.get('id') for job in user_new_jobs if job.get('id')]
+                            if job_ids:
+                                mark_jobs_as_notified(user_id, job_ids)
+                            logger.info(f"✅ Instant alert sent successfully to {username}")
+                        else:
+                            logger.error(f"❌ Failed to send instant alert to {username}")
+                    except Exception as e:
+                        logger.error(f"Error sending instant alert to {username}: {e}")
+                else:
+                    logger.info(f"No new jobs found for user {username}")
+                    
+            except Exception as e:
+                logger.error(f"Error processing user {username}: {e}")
+                continue
+        
+        logger.info(f"🏁 Hourly check completed: {total_new_jobs} new jobs found, {emails_sent} alerts sent")
+        
+    except Exception as e:
+        logger.error(f"Critical error in hourly check: {e}")
+
+def send_daily_summaries_all_users():
+    """Send daily summary emails to all users."""
+    logger.info("📊 Starting daily summary email send for all users")
+    
+    try:
+        users = get_all_active_users()
+        logger.info(f"Found {len(users)} active users for daily summaries")
+        
+        emails_sent = 0
+        
+        for user in users:
+            user_id = user['id']
+            username = user['username']
+            user_email = user['email']
+            
+            try:
+                logger.info(f"Preparing daily summary for user: {username} ({user_email})")
+                
+                # Get jobs from last 14 days grouped by age
+                jobs_by_age = get_user_jobs(user_id, days=14)
+                total_jobs = sum(len(jobs) for jobs in jobs_by_age.values())
+                
+                if total_jobs > 0:
+                    logger.info(f"Sending daily summary to {username} with {total_jobs} total jobs")
+                    
+                    success = send_daily_summary(user_email, jobs_by_age, username)
+                    if success:
+                        emails_sent += 1
+                        logger.info(f"✅ Daily summary sent successfully to {username}")
+                    else:
+                        logger.error(f"❌ Failed to send daily summary to {username}")
+                else:
+                    logger.info(f"No jobs found for user {username} in the last 14 days - skipping summary")
+                    
+            except Exception as e:
+                logger.error(f"Error sending daily summary to {username}: {e}")
+                continue
+        
+        logger.info(f"🏁 Daily summary completed: {emails_sent} summaries sent")
+        
+    except Exception as e:
+        logger.error(f"Critical error in daily summary send: {e}")
+
+def get_existing_job_links(user_id, company_id):
+    """Get set of existing job identifiers to prevent duplicates."""
+    try:
+        db = get_db()
+        cursor = db.execute('''
+            SELECT company_name, title, link 
+            FROM user_jobs 
+            WHERE user_id = ? AND company_id = ?
+        ''', (user_id, company_id))
+        
+        existing = set()
+        for row in cursor.fetchall():
+            job_key = f"{row[0]}|{row[1]}|{row[2]}"
+            existing.add(job_key)
+        
+        return existing
+    except Exception as e:
+        logger.error(f"Error getting existing job links: {e}")
+        return set()
+
+def run_scheduler():
+    """Main scheduler entry point with graceful shutdown handling."""
+    logger.info("🚀 Starting PM Job Monitor Scheduler")
+    
+    # Set up Eastern timezone
+    eastern = pytz.timezone('US/Eastern')
+    
+    # Create scheduler
+    scheduler = BlockingScheduler(timezone=eastern)
+    
+    # Add hourly job checks (7am-10pm EST, 16 times per day)
+    scheduler.add_job(
+        hourly_check_all_users,
+        CronTrigger(hour='7-22', minute=0, timezone=eastern),
+        id='hourly_job_check',
+        name='Hourly PM Job Check',
+        max_instances=1
+    )
+    
+    # Add daily summary (7am EST every day)
+    scheduler.add_job(
+        send_daily_summaries_all_users,
+        CronTrigger(hour=7, minute=0, timezone=eastern),
+        id='daily_summary',
+        name='Daily Job Summary',
+        max_instances=1
+    )
+    
+    # Graceful shutdown handler
+    def signal_handler(signum, frame):
+        logger.info(f"Received signal {signum}, shutting down scheduler gracefully...")
+        scheduler.shutdown()
+        sys.exit(0)
+    
+    signal.signal(signal.SIGINT, signal_handler)
+    signal.signal(signal.SIGTERM, signal_handler)
+    
+    # Log schedule information
+    logger.info("📋 SCHEDULER CONFIGURATION:")
+    logger.info("⏰ Hourly Checks: 7:00 AM - 10:00 PM EST (16 checks/day)")
+    logger.info("📊 Daily Summary: 7:00 AM EST every day")
+    logger.info(f"🌍 Timezone: US/Eastern")
+    
+    # Show next run times
+    try:
+        jobs = scheduler.get_jobs()
+        logger.info("📅 NEXT SCHEDULED RUNS:")
+        for job in jobs:
+            next_run = job.next_run_time
+            if next_run:
+                logger.info(f"   • {job.name}: {next_run.strftime('%Y-%m-%d %H:%M:%S %Z')}")
+    except Exception as e:
+        logger.error(f"Error getting next run times: {e}")
+    
+    logger.info("🎯 Scheduler is running! Press Ctrl+C to stop.")
+    
+    try:
+        scheduler.start()
+    except KeyboardInterrupt:
+        logger.info("⏹️  Scheduler stopped by user")
+    except Exception as e:
+        logger.error(f"💥 Scheduler error: {e}")
+    finally:
+        logger.info("🛑 Scheduler shutdown complete")
 
 if __name__ == '__main__':
     # This is only for local development

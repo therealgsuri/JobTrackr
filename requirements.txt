@@ -7,3 +7,5 @@ lxml
 cssselect
 beautifulsoup4
 email-validator
+APScheduler==3.11.0
+pytz
