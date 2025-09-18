@@ -5,3 +5,5 @@ trafilatura
 requests
 lxml
 cssselect
+beautifulsoup4
+requests
