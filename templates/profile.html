@@ -11,9 +11,17 @@
                 <h2><i class="bi bi-building"></i> Company Management</h2>
                 <p class="text-muted">Manage companies you want to monitor for PM job opportunities</p>
             </div>
-            <button class="btn btn-primary" data-bs-toggle="modal" data-bs-target="#addCompanyModal">
-                <i class="bi bi-plus-circle"></i> Add Company
-            </button>
+            <div class="d-flex gap-2">
+                <button class="btn btn-success" onclick="scrapeAllCompanies()" id="scrapeAllBtn">
+                    <i class="bi bi-search"></i> Scrape All Jobs
+                </button>
+                <button class="btn btn-info" data-bs-toggle="modal" data-bs-target="#jobResultsModal" id="viewJobsBtn" style="display: none;">
+                    <i class="bi bi-eye"></i> View Jobs (<span id="jobCount">0</span>)
+                </button>
+                <button class="btn btn-primary" data-bs-toggle="modal" data-bs-target="#addCompanyModal">
+                    <i class="bi bi-plus-circle"></i> Add Company
+                </button>
+            </div>
         </div>
 
         <!-- Company Stats -->
@@ -45,7 +53,7 @@
             <div class="col-md-3">
                 <div class="card text-center bg-info text-white">
                     <div class="card-body">
-                        <h3>0</h3>
+                        <h3 id="totalJobsCount">0</h3>
                         <p class="mb-0">Jobs Found</p>
                     </div>
                 </div>
@@ -76,6 +84,9 @@
                                                 </a></li>
                                                 <li><a class="dropdown-item" href="#" onclick="testSelectors({{ company.id }}, '{{ company.company_url }}', {{ company.selectors_json|tojson }}, '{{ company.base_url or '' }}')">
                                                     <i class="bi bi-gear"></i> Test Selectors
+                                                </a></li>
+                                                <li><a class="dropdown-item" href="#" onclick="scrapeCompany({{ company.id }}, '{{ company.company_name }}')">
+                                                    <i class="bi bi-search"></i> Scrape Jobs
                                                 </a></li>
                                                 <li><a class="dropdown-item" href="#" onclick="toggleCompany({{ company.id }})">
                                                     <i class="bi bi-{% if company.is_active %}pause{% else %}play{% endif %}"></i> 
@@ -592,5 +603,204 @@ function showAlert(message, type) {
         }
     }, 5000);
 }
+
+// ============================================================================
+// JOB SCRAPING FUNCTIONS
+// ============================================================================
+
+let currentJobs = [];
+
+function scrapeCompany(companyId, companyName) {
+    const btn = event.target.closest('a');
+    const originalText = btn.innerHTML;
+    
+    // Show loading state
+    btn.innerHTML = '<i class="bi bi-hourglass-split"></i> Scraping...';
+    btn.classList.add('disabled');
+    
+    fetch(`/api/companies/scrape/${companyId}`, {
+        method: 'POST',
+        headers: {
+            'Content-Type': 'application/json'
+        }
+    })
+    .then(response => response.json())
+    .then(data => {
+        if (data.success) {
+            showAlert(`Found ${data.count} Product Manager jobs from ${companyName}!`, 'success');
+            currentJobs = currentJobs.concat(data.jobs);
+            updateJobStats();
+            
+            if (data.count > 0) {
+                const viewBtn = document.getElementById('viewJobsBtn');
+                viewBtn.style.display = 'inline-block';
+                populateJobsModal(currentJobs);
+            }
+        } else {
+            showAlert(data.error || 'Failed to scrape jobs from ' + companyName, 'error');
+        }
+    })
+    .catch(error => {
+        console.error('Error:', error);
+        showAlert('Error occurred while scraping ' + companyName, 'error');
+    })
+    .finally(() => {
+        // Restore button state
+        btn.innerHTML = originalText;
+        btn.classList.remove('disabled');
+    });
+}
+
+function scrapeAllCompanies() {
+    const btn = document.getElementById('scrapeAllBtn');
+    const originalText = btn.innerHTML;
+    
+    // Show loading state
+    btn.innerHTML = '<i class="bi bi-hourglass-split"></i> Scraping All...';
+    btn.disabled = true;
+    
+    // Clear previous results
+    currentJobs = [];
+    updateJobStats();
+    
+    fetch('/api/scrape-all', {
+        method: 'POST',
+        headers: {
+            'Content-Type': 'application/json'
+        }
+    })
+    .then(response => response.json())
+    .then(data => {
+        if (data.success) {
+            currentJobs = data.jobs;
+            updateJobStats();
+            
+            if (data.total_count > 0) {
+                showAlert(`Successfully found ${data.total_count} Product Manager jobs across all companies!`, 'success');
+                
+                const viewBtn = document.getElementById('viewJobsBtn');
+                viewBtn.style.display = 'inline-block';
+                populateJobsModal(currentJobs);
+                
+                // Auto-open the modal if jobs were found
+                const modal = new bootstrap.Modal(document.getElementById('jobResultsModal'));
+                modal.show();
+            } else {
+                showAlert('No Product Manager jobs found matching your criteria across monitored companies.', 'warning');
+            }
+        } else {
+            showAlert(data.error || 'Failed to scrape jobs from companies', 'error');
+        }
+    })
+    .catch(error => {
+        console.error('Error:', error);
+        showAlert('Error occurred while scraping jobs', 'error');
+    })
+    .finally(() => {
+        // Restore button state
+        btn.innerHTML = originalText;
+        btn.disabled = false;
+    });
+}
+
+function updateJobStats() {
+    const jobCount = currentJobs.length;
+    document.getElementById('totalJobsCount').textContent = jobCount;
+    document.getElementById('jobCount').textContent = jobCount;
+}
+
+function populateJobsModal(jobs) {
+    const tbody = document.getElementById('jobsTableBody');
+    tbody.innerHTML = '';
+    
+    if (jobs.length === 0) {
+        tbody.innerHTML = `
+            <tr>
+                <td colspan="6" class="text-center text-muted py-4">
+                    <i class="bi bi-inbox" style="font-size: 2rem;"></i><br>
+                    No jobs found matching your criteria
+                </td>
+            </tr>
+        `;
+        return;
+    }
+    
+    jobs.forEach(job => {
+        const row = document.createElement('tr');
+        row.innerHTML = `
+            <td><strong>${job.job_title}</strong></td>
+            <td>${job.location}</td>
+            <td>${job.company}</td>
+            <td><span class="badge bg-secondary">${job.industry}</span></td>
+            <td>${job.salary || '<span class="text-muted">Not specified</span>'}</td>
+            <td>
+                <a href="${job.apply_link}" target="_blank" class="btn btn-sm btn-primary">
+                    <i class="bi bi-box-arrow-up-right"></i> Apply
+                </a>
+            </td>
+        `;
+        tbody.appendChild(row);
+    });
+}
+
+function exportJobs() {
+    if (currentJobs.length === 0) {
+        showAlert('No jobs to export', 'warning');
+        return;
+    }
+    
+    const csv = 'Job Title,Location,Company,Industry,Salary,Apply Link\n' +
+        currentJobs.map(job => 
+            `"${job.job_title}","${job.location}","${job.company}","${job.industry}","${job.salary || ''}","${job.apply_link}"`
+        ).join('\n');
+    
+    const blob = new Blob([csv], { type: 'text/csv' });
+    const url = window.URL.createObjectURL(blob);
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = `pm_jobs_${new Date().toISOString().split('T')[0]}.csv`;
+    a.click();
+    window.URL.revokeObjectURL(url);
+    
+    showAlert('Jobs exported successfully!', 'success');
+}
 </script>
+
+<!-- Job Results Modal -->
+<div class="modal fade" id="jobResultsModal" tabindex="-1">
+    <div class="modal-dialog modal-xl">
+        <div class="modal-content">
+            <div class="modal-header">
+                <h5 class="modal-title"><i class="bi bi-briefcase"></i> Product Manager Jobs Found</h5>
+                <button type="button" class="btn-close" data-bs-dismiss="modal"></button>
+            </div>
+            <div class="modal-body">
+                <div class="table-responsive">
+                    <table class="table table-hover">
+                        <thead class="table-dark">
+                            <tr>
+                                <th>Job Title</th>
+                                <th>Location</th>
+                                <th>Company</th>
+                                <th>Industry</th>
+                                <th>Salary</th>
+                                <th>Action</th>
+                            </tr>
+                        </thead>
+                        <tbody id="jobsTableBody">
+                            <!-- Jobs will be populated here -->
+                        </tbody>
+                    </table>
+                </div>
+            </div>
+            <div class="modal-footer">
+                <button type="button" class="btn btn-secondary" data-bs-dismiss="modal">Close</button>
+                <button type="button" class="btn btn-success" onclick="exportJobs()">
+                    <i class="bi bi-download"></i> Export Jobs
+                </button>
+            </div>
+        </div>
+    </div>
+</div>
+
 {% endblock %}
