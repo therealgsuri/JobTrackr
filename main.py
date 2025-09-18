@@ -13,6 +13,7 @@ import re
 from bs4 import BeautifulSoup
 from urllib.parse import urljoin, urlparse
 from email_validator import validate_email, EmailNotValidError
+import html
 
 # Configure logging
 logging.basicConfig(
@@ -339,15 +340,22 @@ def mark_jobs_as_notified(user_id, job_ids):
 # Email notification functions
 def get_replit_auth_token():
     """Get Replit authentication token from environment."""
+    # Try standard Replit environment tokens
     repl_identity = os.environ.get('REPL_IDENTITY')
-    web_repl_renewal = os.environ.get('WEB_REPL_RENEWAL')
-    
     if repl_identity:
-        return f"repl {repl_identity}"
-    elif web_repl_renewal:
-        return f"depl {web_repl_renewal}"
-    else:
-        raise ValueError("No authentication token found. Please ensure you're running in Replit environment.")
+        return repl_identity
+    
+    # Fallback to other potential token sources
+    web_repl_renewal = os.environ.get('WEB_REPL_RENEWAL')  
+    if web_repl_renewal:
+        return web_repl_renewal
+    
+    # Try bearer token format if available
+    bearer_token = os.environ.get('REPLIT_TOKEN')
+    if bearer_token:
+        return bearer_token
+        
+    raise ValueError("No Replit authentication token found. Please ensure you're running in Replit environment.")
 
 def send_email_via_replit(to_email, subject, html_content, text_content=None):
     """Send email using Replit Mail service."""
@@ -366,19 +374,31 @@ def send_email_via_replit(to_email, subject, html_content, text_content=None):
         if text_content:
             payload["text"] = text_content
         
+        # Try different header formats for Replit authentication
+        headers = {
+            "Content-Type": "application/json",
+        }
+        
+        # Try multiple header formats to find the correct one
+        if auth_token:
+            headers["Authorization"] = f"Bearer {auth_token}"
+            headers["X-Replit-Token"] = auth_token
+            
         response = requests.post(
             "https://connectors.replit.com/api/v2/mailer/send",
-            headers={
-                "Content-Type": "application/json",
-                "X_REPLIT_TOKEN": auth_token,
-            },
+            headers=headers,
             json=payload,
             timeout=30
         )
         
         if not response.ok:
-            error_data = response.json() if response.content else {"message": "Unknown error"}
-            raise Exception(f"Failed to send email: {error_data.get('message', 'Unknown error')}")
+            # Better error handling for non-JSON responses
+            try:
+                error_data = response.json()
+                error_msg = error_data.get('message', f'HTTP {response.status_code}')
+            except:
+                error_msg = f"HTTP {response.status_code}: {response.text[:200]}"
+            raise Exception(f"Failed to send email: {error_msg}")
         
         result = response.json()
         logger.info(f"Email sent successfully to {to_email}: {result.get('messageId', 'No message ID')}")
@@ -390,6 +410,42 @@ def send_email_via_replit(to_email, subject, html_content, text_content=None):
     except Exception as e:
         logger.error(f"Error sending email to {to_email}: {e}")
         raise
+
+def sanitize_job_data(job):
+    """Sanitize and normalize job data for safe HTML rendering."""
+    def safe_string(value, default=""):
+        if not value:
+            return default
+        return html.escape(str(value))
+    
+    def safe_url(url):
+        if not url:
+            return "#"
+        url = str(url).strip()
+        if url.startswith(('http://', 'https://')):
+            return html.escape(url)
+        elif url.startswith('//'):
+            return html.escape('https:' + url)
+        else:
+            return "#"
+    
+    # Create unified field mapping for both templates
+    sanitized = {
+        # Instant alert template fields
+        'job_title': safe_string(job.get('job_title') or job.get('title', 'Product Manager')),
+        'company': safe_string(job.get('company') or job.get('company_name', 'Company')),
+        'industry': safe_string(job.get('industry', 'Technology')),
+        'location': safe_string(job.get('location', 'Location not specified')),
+        'salary': safe_string(job.get('salary', '')),
+        'apply_link': safe_url(job.get('apply_link') or job.get('link')),
+        
+        # Daily summary template fields (mapped)
+        'title': safe_string(job.get('title') or job.get('job_title', 'Product Manager')),
+        'company_name': safe_string(job.get('company_name') or job.get('company', 'Company')),  
+        'link': safe_url(job.get('link') or job.get('apply_link'))
+    }
+    
+    return sanitized
 
 def generate_html_email(template_type, data):
     """Generate HTML email content based on template type and data.
@@ -412,7 +468,7 @@ def generate_html_email(template_type, data):
 def generate_instant_alert_html(data):
     """Generate HTML for instant job alert email."""
     jobs = data.get('jobs', [])
-    user_name = data.get('user_name', 'Job Seeker')
+    user_name = html.escape(data.get('user_name', 'Job Seeker'))
     
     html_template = f"""
     <!DOCTYPE html>
@@ -458,22 +514,23 @@ def generate_instant_alert_html(data):
                 </div>
     """
     
-    # Add job cards
+    # Add job cards with sanitized data
     for job in jobs:
-        location_icon = "🏠" if any(word in job.get('location', '').lower() for word in ['remote', 'wfh', 'work from home']) else "📍"
-        salary_info = f"💰 {job.get('salary', 'Salary not listed')}" if job.get('salary') else ""
+        safe_job = sanitize_job_data(job)
+        location_icon = "🏠" if any(word in safe_job['location'].lower() for word in ['remote', 'wfh', 'work from home']) else "📍"
+        salary_info = f"💰 {safe_job['salary']}" if safe_job['salary'] else ""
         
         html_template += f"""
                 <div class="job-card">
                     <div class="job-title">
-                        <a href="{job.get('apply_link', '#')}" target="_blank">{job.get('job_title', 'Product Manager')}</a>
+                        <a href="{safe_job['apply_link']}" target="_blank">{safe_job['job_title']}</a>
                     </div>
                     <div class="company-info">
-                        <strong>{job.get('company', 'Company')}</strong> • {job.get('industry', 'Technology')}
+                        <strong>{safe_job['company']}</strong> • {safe_job['industry']}
                     </div>
                     <div class="job-details">
                         <div class="detail-badge{'  remote' if location_icon == '🏠' else ''}">
-                            {location_icon} {job.get('location', 'Location not specified')}
+                            {location_icon} {safe_job['location']}
                         </div>
         """
         
@@ -486,7 +543,7 @@ def generate_instant_alert_html(data):
             
         html_template += f"""
                     </div>
-                    <a href="{job.get('apply_link', '#')}" target="_blank" class="apply-button">Apply Now →</a>
+                    <a href="{safe_job['apply_link']}" target="_blank" class="apply-button">Apply Now →</a>
                 </div>
         """
     
@@ -502,7 +559,7 @@ def generate_instant_alert_html(data):
     </html>
     """
     
-    # Generate plain text version
+    # Generate plain text version with sanitized data
     text_content = f"""
 🚀 NEW PM JOBS ALERT!
 
@@ -513,14 +570,15 @@ We found {len(jobs)} new Product Manager job{'s' if len(jobs) != 1 else ''} that
 """
     
     for i, job in enumerate(jobs, 1):
-        location_icon = "🏠" if any(word in job.get('location', '').lower() for word in ['remote', 'wfh', 'work from home']) else "📍"
-        salary_info = f" • 💰 {job.get('salary')}" if job.get('salary') else ""
+        safe_job = sanitize_job_data(job)
+        location_icon = "🏠" if any(word in safe_job['location'].lower() for word in ['remote', 'wfh', 'work from home']) else "📍"
+        salary_info = f" • 💰 {safe_job['salary']}" if safe_job['salary'] else ""
         
         text_content += f"""
-{i}. {job.get('job_title', 'Product Manager')}
-   Company: {job.get('company', 'Company')} ({job.get('industry', 'Technology')})
-   Location: {location_icon} {job.get('location', 'Location not specified')}{salary_info}
-   Apply: {job.get('apply_link', 'Link not available')}
+{i}. {safe_job['job_title']}
+   Company: {safe_job['company']} ({safe_job['industry']})
+   Location: {location_icon} {safe_job['location']}{salary_info}
+   Apply: {safe_job['apply_link']}
 
 """
     
@@ -536,7 +594,7 @@ PM Job Monitor - Your automated job search assistant
 def generate_daily_summary_html(data):
     """Generate HTML for daily summary email."""
     jobs_by_age = data.get('jobs_by_age', {0: [], 1: [], 2: []})
-    user_name = data.get('user_name', 'Job Seeker')
+    user_name = html.escape(data.get('user_name', 'Job Seeker'))
     total_jobs = sum(len(jobs) for jobs in jobs_by_age.values())
     
     html_template = f"""
@@ -601,7 +659,7 @@ def generate_daily_summary_html(data):
                 </div>
     """
     
-    # Add job sections by age
+    # Add job sections by age with sanitized data
     age_labels = {
         0: ("🆕 Today's Jobs", "today"),
         1: ("⏱️ Yesterday's Jobs", "yesterday"), 
@@ -618,18 +676,19 @@ def generate_daily_summary_html(data):
         
         if jobs:
             for job in jobs:
-                location_icon = "🏠" if any(word in job.get('location', '').lower() for word in ['remote', 'wfh', 'work from home']) else "📍"
-                salary_info = f" • 💰 {job.get('salary')}" if job.get('salary') else ""
+                safe_job = sanitize_job_data(job)
+                location_icon = "🏠" if any(word in safe_job['location'].lower() for word in ['remote', 'wfh', 'work from home']) else "📍"
+                salary_info = f" • 💰 {safe_job['salary']}" if safe_job['salary'] else ""
                 
                 html_template += f"""
                     <div class="job-row">
                         <div class="job-title">
-                            <a href="{job.get('link', '#')}" target="_blank">{job.get('title', 'Product Manager')}</a>
+                            <a href="{safe_job['link']}" target="_blank">{safe_job['title']}</a>
                         </div>
                         <div class="job-meta">
-                            {job.get('company_name', 'Company')} • {job.get('industry', 'Technology')} • {location_icon} {job.get('location', 'Location not specified')}{salary_info}
+                            {safe_job['company_name']} • {safe_job['industry']} • {location_icon} {safe_job['location']}{salary_info}
                         </div>
-                        <a href="{job.get('link', '#')}" target="_blank" class="apply-link">Apply Now</a>
+                        <a href="{safe_job['link']}" target="_blank" class="apply-link">Apply Now</a>
                     </div>
                 """
         else:
@@ -653,7 +712,7 @@ def generate_daily_summary_html(data):
     </html>
     """
     
-    # Generate plain text version
+    # Generate plain text version with sanitized data
     text_content = f"""
 📊 DAILY PM JOBS SUMMARY
 
@@ -676,14 +735,15 @@ SUMMARY:
         
         if jobs:
             for i, job in enumerate(jobs, 1):
-                location_icon = "🏠" if any(word in job.get('location', '').lower() for word in ['remote', 'wfh', 'work from home']) else "📍"
-                salary_info = f" • 💰 {job.get('salary')}" if job.get('salary') else ""
+                safe_job = sanitize_job_data(job)
+                location_icon = "🏠" if any(word in safe_job['location'].lower() for word in ['remote', 'wfh', 'work from home']) else "📍"
+                salary_info = f" • 💰 {safe_job['salary']}" if safe_job['salary'] else ""
                 
                 text_content += f"""
-{i}. {job.get('title', 'Product Manager')}
-   {job.get('company_name', 'Company')} • {job.get('industry', 'Technology')}
-   {location_icon} {job.get('location', 'Location not specified')}{salary_info}
-   Apply: {job.get('link', 'Link not available')}
+{i}. {safe_job['title']}
+   {safe_job['company_name']} • {safe_job['industry']}
+   {location_icon} {safe_job['location']}{salary_info}
+   Apply: {safe_job['link']}
 """
         else:
             text_content += "No jobs in this category.\n"
@@ -1677,20 +1737,18 @@ def mark_jobs_notified_api():
 @app.route('/api/notifications/instant-alert', methods=['POST'])
 @login_required
 def send_instant_alert_api():
-    """Send instant alert email with new jobs."""
+    """Send instant alert email with new jobs to authenticated user only."""
     try:
-        data = request.json
-        recipient_email = data.get('email')
+        data = request.json or {}
         new_jobs = data.get('jobs', [])
         user_name = data.get('user_name', session.get('username', 'Job Seeker'))
         
-        if not recipient_email:
-            # Use current user's email if not provided
-            user = get_user_by_id(session['user_id'])
-            recipient_email = user['email'] if user else None
-            
-        if not recipient_email:
-            return jsonify({'success': False, 'error': 'Email address is required'})
+        # SECURITY: Only send to authenticated user's email address
+        user = get_user_by_id(session['user_id'])
+        if not user or not user.get('email'):
+            return jsonify({'success': False, 'error': 'User email not found'})
+        
+        recipient_email = user['email']
         
         if not new_jobs:
             return jsonify({'success': False, 'error': 'No jobs provided'})
@@ -1698,6 +1756,11 @@ def send_instant_alert_api():
         success = send_instant_alert(recipient_email, new_jobs, user_name)
         
         if success:
+            # Mark jobs as notified to prevent duplicates
+            job_ids = [job.get('id') for job in new_jobs if job.get('id')]
+            if job_ids:
+                mark_jobs_as_notified(session['user_id'], job_ids)
+                
             return jsonify({
                 'success': True,
                 'message': f'Instant alert sent to {recipient_email}',
@@ -1713,20 +1776,18 @@ def send_instant_alert_api():
 @app.route('/api/notifications/daily-summary', methods=['POST'])  
 @login_required
 def send_daily_summary_api():
-    """Send daily summary email with jobs grouped by age."""
+    """Send daily summary email with jobs grouped by age to authenticated user only."""
     try:
-        data = request.json
-        recipient_email = data.get('email')
+        data = request.json or {}
         user_name = data.get('user_name', session.get('username', 'Job Seeker'))
         days = data.get('days', 14)
         
-        if not recipient_email:
-            # Use current user's email if not provided
-            user = get_user_by_id(session['user_id'])
-            recipient_email = user['email'] if user else None
-            
-        if not recipient_email:
-            return jsonify({'success': False, 'error': 'Email address is required'})
+        # SECURITY: Only send to authenticated user's email address
+        user = get_user_by_id(session['user_id'])
+        if not user or not user.get('email'):
+            return jsonify({'success': False, 'error': 'User email not found'})
+        
+        recipient_email = user['email']
         
         # Get jobs grouped by age
         jobs_by_age = get_user_jobs(session['user_id'], days)
@@ -1755,20 +1816,18 @@ def send_daily_summary_api():
 @app.route('/api/notifications/test-email', methods=['POST'])
 @login_required 
 def test_email_api():
-    """Test email system with sample data."""
+    """Test email system with sample data - sends to authenticated user only."""
     try:
-        data = request.json
-        recipient_email = data.get('email')
+        data = request.json or {}
         test_type = data.get('type', 'instant_alert')  # 'instant_alert' or 'daily_summary'
         user_name = data.get('user_name', session.get('username', 'Test User'))
         
-        if not recipient_email:
-            # Use current user's email if not provided
-            user = get_user_by_id(session['user_id'])
-            recipient_email = user['email'] if user else None
-            
-        if not recipient_email:
-            return jsonify({'success': False, 'error': 'Email address is required'})
+        # SECURITY: Only send to authenticated user's email address
+        user = get_user_by_id(session['user_id'])
+        if not user or not user.get('email'):
+            return jsonify({'success': False, 'error': 'User email not found'})
+        
+        recipient_email = user['email']
         
         # Create sample test data
         if test_type == 'instant_alert':

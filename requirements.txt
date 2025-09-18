@@ -6,5 +6,4 @@ requests
 lxml
 cssselect
 beautifulsoup4
-requests
 email-validator

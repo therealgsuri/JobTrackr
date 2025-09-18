@@ -26,6 +26,21 @@ This is a production-ready Flask-based web application designed for monitoring P
 - **Form Validation**: Server-side validation with user-friendly error messages
 - **Bootstrap UI**: Professional responsive design with navigation and alerts
 
+### Email Notification System (✅ Production-Ready)
+- **Replit Mail Integration**: Secure email delivery using Replit's built-in mail service
+- **Instant Alerts**: Real-time notifications when new PM jobs are discovered
+- **Daily Summaries**: 7am EST comprehensive reports of last 14 days of job activity
+- **Professional HTML Templates**: Two distinct email designs with inline CSS
+  - *Instant Alert*: Red header design with job cards and "Apply Now" buttons
+  - *Daily Summary*: Blue header design with jobs grouped by age (today, yesterday, older)
+- **Security Features**: 
+  - HTML sanitization preventing injection attacks
+  - Authentication-locked endpoints (only sends to user's registered email)
+  - URL validation ensuring only safe http/https links
+- **Smart Content**: Location icons (🏠 remote, 📍 office), salary formatting, company details
+- **Duplicate Prevention**: Job tracking with `is_notified` flags to prevent repeat emails
+- **API Endpoints**: Three secure endpoints for instant alerts, daily summaries, and testing
+
 ## User Preferences
 
 Preferred communication style: Simple, everyday language.
@@ -65,6 +80,10 @@ Preferred communication style: Simple, everyday language.
 - **Flask 3.0.0**: Web framework for handling HTTP requests and responses
 - **Werkzeug 3.0.1**: WSGI utility library that Flask depends on
 - **gunicorn 21.2.0**: Python WSGI HTTP Server for UNIX systems
+- **email-validator**: Email address validation for secure email sending
+- **trafilatura**: Web content extraction for job scraping
+- **requests**: HTTP library for external API calls and email service integration
+- **beautifulsoup4**: HTML parsing for web scraping functionality
 
 ### Database
 - **SQLite**: Embedded database engine (no external service required)
@@ -72,3 +91,4 @@ Preferred communication style: Simple, everyday language.
 
 ### Environment Variables
 - **SESSION_SECRET**: Required for production deployments to secure user sessions
+- **REPL_IDENTITY/WEB_REPL_RENEWAL**: Replit authentication tokens for email service integration
