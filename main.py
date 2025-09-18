@@ -1154,12 +1154,17 @@ def scrape_company_api(company_id):
         
         jobs = scrape_company(company_config)
         
-        logger.info(f"User {session['username']} scraped {len(jobs)} jobs from {company['company_name']}")
+        # Save jobs to database with duplicate detection
+        new_jobs_count = save_user_jobs(session['user_id'], jobs) if jobs else 0
+        
+        logger.info(f"User {session['username']} scraped {len(jobs)} jobs from {company['company_name']} ({new_jobs_count} new)")
         return jsonify({
             'success': True, 
             'jobs': jobs,
             'company': company['company_name'],
-            'count': len(jobs)
+            'total_count': len(jobs),
+            'new_count': new_jobs_count,
+            'duplicates_count': len(jobs) - new_jobs_count
         })
         
     except Exception as e:
@@ -1173,16 +1178,70 @@ def scrape_all_api():
     try:
         jobs = scrape_all_companies(session['user_id'])
         
-        logger.info(f"User {session['username']} scraped {len(jobs)} total jobs from all companies")
+        # Save jobs to database with duplicate detection
+        new_jobs_count = save_user_jobs(session['user_id'], jobs) if jobs else 0
+        
+        logger.info(f"User {session['username']} scraped {len(jobs)} total jobs from all companies ({new_jobs_count} new)")
         return jsonify({
             'success': True,
             'jobs': jobs,
-            'total_count': len(jobs)
+            'total_count': len(jobs),
+            'new_count': new_jobs_count,
+            'duplicates_count': len(jobs) - new_jobs_count
         })
         
     except Exception as e:
         logger.error(f"Error in scrape all API: {e}")
         return jsonify({'success': False, 'error': 'Failed to scrape jobs from companies'})
+
+@app.route('/api/jobs', methods=['GET'])
+@login_required
+def get_jobs_api():
+    """Get user's jobs grouped by age."""
+    try:
+        days = request.args.get('days', 14, type=int)
+        jobs_by_age = get_user_jobs(session['user_id'], days)
+        
+        # Calculate totals
+        total_jobs = sum(len(jobs) for jobs in jobs_by_age.values())
+        new_jobs = len(jobs_by_age[0])  # Today's jobs
+        
+        logger.info(f"User {session['username']} retrieved {total_jobs} jobs in last {days} days")
+        return jsonify({
+            'success': True,
+            'jobs_by_age': jobs_by_age,
+            'total_count': total_jobs,
+            'new_count': new_jobs,
+            'days': days
+        })
+        
+    except Exception as e:
+        logger.error(f"Error retrieving jobs: {e}")
+        return jsonify({'success': False, 'error': 'Failed to retrieve jobs'})
+
+@app.route('/api/jobs/mark-notified', methods=['POST'])
+@login_required
+def mark_jobs_notified_api():
+    """Mark jobs as notified to prevent duplicate emails."""
+    try:
+        data = request.json
+        job_ids = data.get('job_ids', [])
+        
+        if not job_ids:
+            return jsonify({'success': False, 'error': 'Job IDs are required'})
+        
+        count = mark_jobs_as_notified(session['user_id'], job_ids)
+        
+        logger.info(f"User {session['username']} marked {count} jobs as notified")
+        return jsonify({
+            'success': True,
+            'message': f'Marked {count} jobs as notified',
+            'count': count
+        })
+        
+    except Exception as e:
+        logger.error(f"Error marking jobs as notified: {e}")
+        return jsonify({'success': False, 'error': 'Failed to mark jobs as notified'})
 
 @app.route('/api/companies/test-selectors', methods=['POST'])
 @login_required
