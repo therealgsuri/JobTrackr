@@ -2202,6 +2202,104 @@ def get_existing_job_links(user_id, company_id):
         logger.error(f"Error getting existing job links: {e}")
         return set()
 
+def scrape_company_jobs(company_url, base_url, selectors):
+    """Scrape jobs from a company's careers page using provided selectors."""
+    try:
+        logger.info(f"Scraping jobs from {company_url}")
+        
+        # Get page content
+        headers = {
+            'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/91.0.4472.124 Safari/537.36'
+        }
+        
+        response = requests.get(company_url, headers=headers, timeout=30)
+        response.raise_for_status()
+        
+        soup = BeautifulSoup(response.content, 'html.parser')
+        
+        # Find job containers
+        job_containers = soup.select(selectors['job_container'])
+        logger.info(f"Found {len(job_containers)} job containers")
+        
+        jobs = []
+        for container in job_containers:
+            try:
+                # Extract job details using selectors
+                title_elem = container.select_one(selectors.get('title', ''))
+                location_elem = container.select_one(selectors.get('location', '')) if selectors.get('location') else None
+                link_elem = container.select_one(selectors.get('link', '')) if selectors.get('link') else None
+                salary_elem = container.select_one(selectors.get('salary', '')) if selectors.get('salary') else None
+                
+                # Get text content
+                title = title_elem.get_text(strip=True) if title_elem else ''
+                location = location_elem.get_text(strip=True) if location_elem else ''
+                salary = salary_elem.get_text(strip=True) if salary_elem else ''
+                
+                # Process link
+                link = ''
+                if link_elem:
+                    if hasattr(link_elem, 'get'):
+                        link = link_elem.get('href', '')
+                    else:
+                        link = str(link_elem).strip()
+                    
+                    # Make absolute URL if needed
+                    if link and not link.startswith(('http://', 'https://')):
+                        if base_url:
+                            link = urljoin(base_url, link)
+                        elif company_url:
+                            link = urljoin(company_url, link)
+                
+                # Filter for PM jobs
+                if title and any(keyword in title.lower() for keyword in ['product manager', 'product management', 'pm ', 'product lead']):
+                    job = {
+                        'title': title,
+                        'location': location,
+                        'salary': salary,
+                        'link': link,
+                        'job_title': title,  # For email template compatibility
+                        'apply_link': link   # For email template compatibility
+                    }
+                    jobs.append(job)
+                    
+            except Exception as e:
+                logger.error(f"Error extracting job details from container: {e}")
+                continue
+        
+        logger.info(f"Found {len(jobs)} PM jobs from {company_url}")
+        return jobs
+        
+    except requests.RequestException as e:
+        logger.error(f"Request error scraping {company_url}: {e}")
+        return []
+    except Exception as e:
+        logger.error(f"Error scraping {company_url}: {e}")
+        return []
+
+def save_job(user_id, company_id, job_data, company_name):
+    """Save a job to the database and return the job ID."""
+    try:
+        db = get_db()
+        cursor = db.execute('''
+            INSERT INTO user_jobs (user_id, company_id, company_name, title, location, salary, link, first_seen, last_seen, is_notified)
+            VALUES (?, ?, ?, ?, ?, ?, ?, datetime('now'), datetime('now'), 0)
+        ''', (
+            user_id,
+            company_id,
+            company_name,
+            job_data.get('title', ''),
+            job_data.get('location', ''),
+            job_data.get('salary', ''),
+            job_data.get('link', '')
+        ))
+        db.commit()
+        job_id = cursor.lastrowid
+        logger.info(f"Saved new job ID {job_id}: {job_data.get('title', 'Unknown')} at {company_name}")
+        return job_id
+    except Exception as e:
+        logger.error(f"Error saving job: {e}")
+        return None
+
 def run_scheduler():
     """Main scheduler entry point with graceful shutdown handling."""
     logger.info("🚀 Starting PM Job Monitor Scheduler")
