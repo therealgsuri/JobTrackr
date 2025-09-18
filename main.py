@@ -389,14 +389,14 @@ def is_product_manager_role(job_title):
     
     title_lower = job_title.lower().strip()
     
-    # Must contain both 'product' and 'manager' (or variations)
+    # Must contain 'product' (or variations)
     has_product = any(keyword in title_lower for keyword in [
         'product', 'prod'
     ])
     
+    # Must contain 'manager' (or specific variations) - excluding director/lead without manager
     has_manager = any(keyword in title_lower for keyword in [
-        'manager', 'mgr', 'management', 'lead', 'director', 'vp', 'vice president',
-        'head of', 'chief', 'principal', 'senior', 'sr', 'associate', 'junior', 'jr'
+        'manager', 'mgr', 'management'
     ])
     
     is_pm_role = has_product and has_manager
@@ -413,9 +413,9 @@ def extract_salary_info(text):
     if not text:
         return None
     
-    # Common salary patterns
+    # Common salary patterns - fixed regex
     salary_patterns = [
-        r'\$[\d,]+(?:\.d{2})?(?:\s*-\s*\$[\d,]+(?:\.d{2})?)?(?:\s*(?:per\s+)?(?:year|annual|yearly|k|K))?',
+        r'\$[\d,]+(?:\.\d{2})?(?:\s*-\s*\$[\d,]+(?:\.\d{2})?)?(?:\s*(?:per\s+)?(?:year|annual|yearly|k|K))?',
         r'[\d,]+(?:\s*-\s*[\d,]+)?\s*(?:k|K)(?:\s*(?:per\s+)?(?:year|annual|yearly))?',
         r'[\d,]+(?:\s*-\s*[\d,]+)?\s*(?:per\s+)?(?:year|annual|yearly)',
     ]
@@ -480,11 +480,34 @@ def scrape_company(company_config):
             logger.error(f"Invalid URL for {company_name}: {company_url}")
             return jobs
         
-        # Block internal URLs for security
+        # Comprehensive SSRF protection
         parsed = urlparse(company_url)
-        if parsed.hostname in ['localhost', '127.0.0.1', '0.0.0.0'] or \
-           (parsed.hostname and (parsed.hostname.startswith('192.168.') or parsed.hostname.startswith('10.'))):
-            logger.error(f"Internal URL blocked for security: {company_url}")
+        if not parsed.hostname:
+            logger.error(f"Invalid URL hostname for {company_name}: {company_url}")
+            return jobs
+            
+        hostname = parsed.hostname.lower()
+        
+        # Block private/internal/special IP ranges and hostnames
+        blocked_hostnames = [
+            'localhost', '127.0.0.1', '0.0.0.0', '::1',
+            'metadata.google.internal', 'metadata.goog',
+            '169.254.169.254'  # AWS/GCP metadata service
+        ]
+        
+        blocked_prefixes = [
+            '127.',      # IPv4 loopback
+            '10.',       # Private class A
+            '172.16.', '172.17.', '172.18.', '172.19.', '172.20.', 
+            '172.21.', '172.22.', '172.23.', '172.24.', '172.25.',
+            '172.26.', '172.27.', '172.28.', '172.29.', '172.30.', '172.31.',  # Private class B
+            '192.168.',  # Private class C
+            '169.254.',  # Link-local
+            'fc00:', 'fd00:', 'fe80:', '::1'  # IPv6 private/link-local
+        ]
+        
+        if hostname in blocked_hostnames or any(hostname.startswith(prefix) for prefix in blocked_prefixes):
+            logger.error(f"Blocked private/internal URL for security: {company_url}")
             return jobs
         
         logger.info(f"Fetching {company_url} for {company_name}")
