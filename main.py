@@ -223,12 +223,22 @@ def get_company_by_id(company_id, user_id):
 def test_css_selectors(url, selectors_dict, base_url=None):
     """Test CSS selectors on a given URL."""
     try:
+        # Basic URL validation for security
+        if not url.startswith(('http://', 'https://')):
+            return {'success': False, 'error': 'URL must start with http:// or https://'}
+        
+        # Block common internal/localhost URLs for basic SSRF protection
+        from urllib.parse import urlparse
+        parsed = urlparse(url)
+        if parsed.hostname in ['localhost', '127.0.0.1', '0.0.0.0'] or parsed.hostname.startswith('192.168.') or parsed.hostname.startswith('10.'):
+            return {'success': False, 'error': 'Internal URLs are not allowed'}
         # Use trafilatura to fetch and parse the page
         downloaded = trafilatura.fetch_url(url)
         if not downloaded:
             return {'success': False, 'error': 'Could not fetch the webpage'}
         
         from lxml import html
+        from urllib.parse import urljoin
         tree = html.fromstring(downloaded)
         
         results = {}
