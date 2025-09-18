@@ -90,7 +90,7 @@ def init_db():
                 )
             ''')
             
-            # Create user_jobs table
+            # Create user_jobs table with lifecycle tracking
             cursor.execute('''
                 CREATE TABLE IF NOT EXISTS user_jobs (
                     id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -99,10 +99,47 @@ def init_db():
                     title TEXT NOT NULL,
                     location TEXT,
                     link TEXT,
+                    industry TEXT,
+                    salary TEXT,
+                    first_seen TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+                    last_seen TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+                    is_notified BOOLEAN DEFAULT 0,
                     found_date TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
                     FOREIGN KEY (user_id) REFERENCES user_profiles (id)
                 )
             ''')
+            
+            # Handle schema migration for existing user_jobs table
+            try:
+                # Check if new columns exist, add them if they don't
+                existing_columns = cursor.execute("PRAGMA table_info(user_jobs)").fetchall()
+                existing_column_names = [col[1] for col in existing_columns]
+                
+                migrations = [
+                    ('industry', 'TEXT'),
+                    ('salary', 'TEXT'),
+                    ('first_seen', 'TIMESTAMP DEFAULT CURRENT_TIMESTAMP'),
+                    ('last_seen', 'TIMESTAMP DEFAULT CURRENT_TIMESTAMP'),
+                    ('is_notified', 'BOOLEAN DEFAULT 0')
+                ]
+                
+                for column_name, column_type in migrations:
+                    if column_name not in existing_column_names:
+                        cursor.execute(f'ALTER TABLE user_jobs ADD COLUMN {column_name} {column_type}')
+                        logger.info(f"Added column {column_name} to user_jobs table")
+                        
+                # Update existing records to have default values for new columns
+                cursor.execute('''
+                    UPDATE user_jobs 
+                    SET first_seen = COALESCE(first_seen, found_date),
+                        last_seen = COALESCE(last_seen, found_date),
+                        is_notified = COALESCE(is_notified, 0)
+                    WHERE first_seen IS NULL OR last_seen IS NULL OR is_notified IS NULL
+                ''')
+                        
+            except sqlite3.Error as e:
+                logger.warning(f"Schema migration warning: {e}")
+                # Continue with existing schema if migration fails
             
             conn.commit()
             logger.info("Database tables created successfully")
@@ -137,6 +174,166 @@ def login_required(f):
             return redirect(url_for('login'))
         return f(*args, **kwargs)
     return decorated_function
+
+# Job database functions
+def save_user_jobs(user_id, jobs_list):
+    """Save jobs to database with duplicate detection.
+    
+    Args:
+        user_id: User ID to save jobs for
+        jobs_list: List of job dictionaries with keys:
+            - job_title, location, company, industry, salary, apply_link
+            
+    Returns:
+        int: Count of new jobs added (not duplicates)
+    """
+    if not jobs_list:
+        return 0
+    
+    db = get_db()
+    new_jobs_count = 0
+    
+    try:
+        for job in jobs_list:
+            # Extract job data
+            title = job.get('job_title', '').strip()
+            location = job.get('location', '').strip()
+            company = job.get('company', '').strip()
+            industry = job.get('industry', '').strip()
+            salary = job.get('salary', '').strip()
+            apply_link = job.get('apply_link', '').strip()
+            
+            if not all([title, company, apply_link]):
+                logger.warning(f"Skipping job with missing required fields: {job}")
+                continue
+            
+            # Check for duplicate (same user + company + title + link)
+            existing_job = db.execute('''
+                SELECT id, first_seen FROM user_jobs 
+                WHERE user_id = ? AND company_name = ? AND title = ? AND link = ?
+            ''', (user_id, company, title, apply_link)).fetchone()
+            
+            if existing_job:
+                # Update last_seen for existing job
+                db.execute('''
+                    UPDATE user_jobs 
+                    SET last_seen = CURRENT_TIMESTAMP 
+                    WHERE id = ?
+                ''', (existing_job['id'],))
+                logger.debug(f"Updated last_seen for existing job: {title} at {company}")
+            else:
+                # Insert new job
+                db.execute('''
+                    INSERT INTO user_jobs 
+                    (user_id, company_name, title, location, link, industry, salary, 
+                     first_seen, last_seen, is_notified) 
+                    VALUES (?, ?, ?, ?, ?, ?, ?, CURRENT_TIMESTAMP, CURRENT_TIMESTAMP, 0)
+                ''', (user_id, company, title, location, apply_link, industry, salary))
+                new_jobs_count += 1
+                logger.info(f"Added new job: {title} at {company}")
+        
+        db.commit()
+        logger.info(f"Saved jobs for user {user_id}: {new_jobs_count} new, {len(jobs_list) - new_jobs_count} updated")
+        
+    except sqlite3.Error as e:
+        logger.error(f"Error saving jobs for user {user_id}: {e}")
+        db.rollback()
+        raise
+    
+    return new_jobs_count
+
+def get_user_jobs(user_id, days=14):
+    """Get user jobs grouped by age.
+    
+    Args:
+        user_id: User ID to get jobs for
+        days: Maximum age in days (default 14)
+        
+    Returns:
+        dict: Jobs grouped by age: {0: [today_jobs], 1: [yesterday_jobs], 2: [older_jobs]}
+    """
+    db = get_db()
+    
+    try:
+        jobs = db.execute('''
+            SELECT 
+                id, company_name, title, location, link, industry, salary,
+                first_seen, last_seen, is_notified,
+                CAST(julianday('now') - julianday(first_seen) AS INTEGER) AS days_old
+            FROM user_jobs 
+            WHERE user_id = ? AND julianday('now') - julianday(first_seen) <= ?
+            ORDER BY first_seen DESC
+        ''', (user_id, days)).fetchall()
+        
+        # Group jobs by age
+        grouped_jobs = {0: [], 1: [], 2: []}  # today, yesterday, older
+        
+        for job in jobs:
+            job_dict = {
+                'id': job['id'],
+                'company_name': job['company_name'],
+                'title': job['title'],
+                'location': job['location'],
+                'link': job['link'],
+                'industry': job['industry'],
+                'salary': job['salary'],
+                'first_seen': job['first_seen'],
+                'last_seen': job['last_seen'],
+                'is_notified': job['is_notified'],
+                'days_old': job['days_old']
+            }
+            
+            days_old = job['days_old']
+            if days_old == 0:
+                grouped_jobs[0].append(job_dict)  # today
+            elif days_old == 1:
+                grouped_jobs[1].append(job_dict)  # yesterday
+            else:
+                grouped_jobs[2].append(job_dict)  # older
+        
+        logger.info(f"Retrieved jobs for user {user_id}: {len(jobs)} total jobs in last {days} days")
+        return grouped_jobs
+        
+    except sqlite3.Error as e:
+        logger.error(f"Error retrieving jobs for user {user_id}: {e}")
+        raise
+
+def mark_jobs_as_notified(user_id, job_ids):
+    """Mark jobs as notified to prevent duplicate emails.
+    
+    Args:
+        user_id: User ID 
+        job_ids: List of job IDs to mark as notified
+        
+    Returns:
+        int: Count of jobs marked as notified
+    """
+    if not job_ids:
+        return 0
+        
+    db = get_db()
+    
+    try:
+        # Create placeholders for the IN clause
+        placeholders = ','.join('?' * len(job_ids))
+        
+        # Update jobs to mark as notified
+        cursor = db.execute(f'''
+            UPDATE user_jobs 
+            SET is_notified = 1 
+            WHERE user_id = ? AND id IN ({placeholders}) AND is_notified = 0
+        ''', [user_id] + list(job_ids))
+        
+        count = cursor.rowcount
+        db.commit()
+        
+        logger.info(f"Marked {count} jobs as notified for user {user_id}")
+        return count
+        
+    except sqlite3.Error as e:
+        logger.error(f"Error marking jobs as notified for user {user_id}: {e}")
+        db.rollback()
+        raise
 
 # Popular companies pre-configured data
 POPULAR_COMPANIES = {
