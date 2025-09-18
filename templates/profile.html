@@ -24,6 +24,31 @@
             </div>
         </div>
 
+        <!-- Email Settings -->
+        <div class="card mb-4">
+            <div class="card-header">
+                <h5 class="mb-0"><i class="bi bi-envelope"></i> Email Settings</h5>
+            </div>
+            <div class="card-body">
+                <div class="row align-items-center">
+                    <div class="col-md-6">
+                        <p class="mb-2"><strong>Current Email:</strong> {{ current_user.email or 'Not set' }}</p>
+                        <p class="text-muted small">Job alerts and summaries will be sent to this email address.</p>
+                    </div>
+                    <div class="col-md-6">
+                        <form id="updateEmailForm" onsubmit="updateEmail(event)">
+                            <div class="input-group">
+                                <input type="email" class="form-control" id="newEmail" placeholder="Enter new email address" required>
+                                <button type="submit" class="btn btn-primary">
+                                    <i class="bi bi-envelope-check"></i> Update Email
+                                </button>
+                            </div>
+                        </form>
+                    </div>
+                </div>
+            </div>
+        </div>
+
         <!-- Company Stats -->
         <div class="row mb-4">
             <div class="col-md-3">
@@ -101,11 +126,20 @@
                                     </div>
                                     <p class="card-text text-muted small">{{ company.industry }}</p>
                                     <p class="card-text"><small class="text-muted">{{ company.company_url[:50] }}...</small></p>
-                                    <div class="d-flex justify-content-between align-items-center">
+                                    <div class="d-flex justify-content-between align-items-center mb-2">
                                         <span class="badge bg-{% if company.is_active %}success{% else %}secondary{% endif %}">
                                             {% if company.is_active %}Active{% else %}Inactive{% endif %}
                                         </span>
                                         <small class="text-muted">Added {{ company.created_at[:10] }}</small>
+                                    </div>
+                                    <div class="mt-2">
+                                        <small class="text-muted d-block">
+                                            <i class="bi bi-search"></i> 
+                                            <strong>{{ company.job_count or 0 }}</strong> jobs found (30 days)
+                                            {% if company.last_job_found %}
+                                                <br><i class="bi bi-calendar"></i> Last: {{ company.last_job_found }}
+                                            {% endif %}
+                                        </small>
                                     </div>
                                 </div>
                             </div>
@@ -312,6 +346,7 @@ function addPopularCompany() {
         method: 'POST',
         headers: {
             'Content-Type': 'application/json',
+            'X-CSRFToken': getCSRFToken()
         },
         body: JSON.stringify({
             type: 'popular',
@@ -360,6 +395,7 @@ function addCustomCompany() {
         method: method,
         headers: {
             'Content-Type': 'application/json',
+            'X-CSRFToken': getCSRFToken()
         },
         body: JSON.stringify(data)
     })
@@ -413,6 +449,7 @@ function testSelectorsAPI(url, selectors, baseUrl = '') {
         method: 'POST',
         headers: {
             'Content-Type': 'application/json',
+            'X-CSRFToken': getCSRFToken()
         },
         body: JSON.stringify({
             url: url,
@@ -480,6 +517,7 @@ function toggleCompany(companyId) {
         method: 'POST',
         headers: {
             'Content-Type': 'application/json',
+            'X-CSRFToken': getCSRFToken()
         }
     })
     .then(response => response.json())
@@ -502,10 +540,11 @@ function deleteCompany(companyId, companyName) {
         return;
     }
     
-    fetch(`/api/companies/${companyId}`, {
-        method: 'DELETE',
+    fetch(`/api/companies/${companyId}/delete`, {
+        method: 'POST',
         headers: {
             'Content-Type': 'application/json',
+            'X-CSRFToken': getCSRFToken()
         }
     })
     .then(response => response.json())
@@ -578,6 +617,12 @@ function resetModal() {
     document.querySelector('button[data-bs-target="#popular-companies"]').click();
 }
 
+// Helper function to get CSRF token  
+function getCSRFToken() {
+    const tokenElement = document.querySelector('meta[name="csrf-token"]');
+    return tokenElement ? tokenElement.getAttribute('content') : csrf_token();
+}
+
 // Show alert messages
 function showAlert(message, type) {
     const alertType = type === 'error' ? 'danger' : type;
@@ -621,7 +666,8 @@ function scrapeCompany(companyId, companyName) {
     fetch(`/api/companies/scrape/${companyId}`, {
         method: 'POST',
         headers: {
-            'Content-Type': 'application/json'
+            'Content-Type': 'application/json',
+            'X-CSRFToken': getCSRFToken()
         }
     })
     .then(response => response.json())
@@ -666,7 +712,8 @@ function scrapeAllCompanies() {
     fetch('/api/scrape-all', {
         method: 'POST',
         headers: {
-            'Content-Type': 'application/json'
+            'Content-Type': 'application/json',
+            'X-CSRFToken': getCSRFToken()
         }
     })
     .then(response => response.json())
@@ -763,6 +810,54 @@ function exportJobs() {
     window.URL.revokeObjectURL(url);
     
     showAlert('Jobs exported successfully!', 'success');
+}
+
+function updateEmail(event) {
+    event.preventDefault();
+    
+    const newEmail = document.getElementById('newEmail').value.trim();
+    if (!newEmail) {
+        showAlert('Please enter a valid email address', 'error');
+        return;
+    }
+    
+    const btn = event.target.querySelector('button[type="submit"]');
+    const originalText = btn.innerHTML;
+    btn.innerHTML = '<i class="bi bi-spinner spinner-border spinner-border-sm"></i> Updating...';
+    btn.disabled = true;
+    
+    fetch('/api/update_email', {
+        method: 'POST',
+        headers: {
+            'Content-Type': 'application/json',
+            'X-CSRFToken': getCSRFToken()
+        },
+        body: JSON.stringify({
+            email: newEmail
+        })
+    })
+    .then(response => response.json())
+    .then(data => {
+        if (data.success) {
+            showAlert(data.message, 'success');
+            // Update the displayed current email
+            const currentEmailElement = document.querySelector('.card-body p strong').parentNode;
+            currentEmailElement.innerHTML = `<strong>Current Email:</strong> ${data.email}`;
+            // Clear the input
+            document.getElementById('newEmail').value = '';
+        } else {
+            showAlert(data.error || 'Failed to update email', 'error');
+        }
+    })
+    .catch(error => {
+        console.error('Error:', error);
+        showAlert('Error occurred while updating email', 'error');
+    })
+    .finally(() => {
+        // Restore button state
+        btn.innerHTML = originalText;
+        btn.disabled = false;
+    });
 }
 </script>
 

@@ -7,6 +7,7 @@ import sys
 from datetime import datetime, timedelta
 from functools import wraps
 from flask import Flask, render_template, render_template_string, g, request, session, redirect, url_for, flash, jsonify
+from flask_wtf.csrf import CSRFProtect, generate_csrf, CSRFError
 from werkzeug.security import generate_password_hash, check_password_hash
 import trafilatura
 import requests
@@ -44,6 +45,22 @@ if not secret_key:
         raise RuntimeError("Missing SESSION_SECRET environment variable")
 
 app.config['SECRET_KEY'] = secret_key
+
+# Initialize CSRF protection
+csrf = CSRFProtect(app)
+
+# CSRF error handler
+@app.errorhandler(CSRFError)
+def csrf_error(e):
+    """Handle CSRF token errors."""
+    logger.warning(f"CSRF token error: {e.description}")
+    return jsonify({'success': False, 'error': 'CSRF token missing or invalid'}), 400
+
+# Make CSRF token available in templates
+@app.context_processor
+def inject_csrf_token():
+    """Inject CSRF token into all templates."""
+    return dict(csrf_token=generate_csrf)
 
 # Database configuration
 DATABASE = 'pm_job_monitor.db'
@@ -917,6 +934,128 @@ def get_company_by_id(company_id, user_id):
         (company_id, user_id)
     ).fetchone()
 
+def get_dashboard_stats(user_id):
+    """Get dashboard statistics for a user."""
+    try:
+        db = get_db()
+        
+        # Get user info
+        user = db.execute('SELECT email FROM user_profiles WHERE id = ?', (user_id,)).fetchone()
+        user_email = user['email'] if user else 'No email set'
+        
+        # Get company count
+        company_count = db.execute(
+            'SELECT COUNT(*) as count FROM user_companies WHERE user_id = ? AND is_active = 1',
+            (user_id,)
+        ).fetchone()['count']
+        
+        # Get total jobs found
+        total_jobs = db.execute(
+            'SELECT COUNT(*) as count FROM user_jobs WHERE user_id = ?',
+            (user_id,)
+        ).fetchone()['count']
+        
+        # Get recent jobs (last 5, map field names for template compatibility)
+        recent_jobs_raw = db.execute(
+            '''SELECT title, location, company_name, link, 
+                      found_date, salary, industry
+               FROM user_jobs 
+               WHERE user_id = ? 
+               ORDER BY found_date DESC 
+               LIMIT 5''',
+            (user_id,)
+        ).fetchall()
+        
+        # Map field names for template compatibility
+        recent_jobs = []
+        for job in recent_jobs_raw:
+            recent_jobs.append({
+                'job_title': job['title'],           # Map title -> job_title
+                'location': job['location'], 
+                'company': job['company_name'],      # Map company_name -> company
+                'apply_link': job['link'],           # Map link -> apply_link
+                'date_found': job['found_date'],     # Map found_date -> date_found
+                'salary': job['salary'],
+                'industry': job['industry']
+            })
+        
+        # Calculate next check time (next hour between 7am-10pm EST)
+        from datetime import datetime, timedelta
+        import pytz
+        
+        est = pytz.timezone('US/Eastern')
+        now_est = datetime.now(est)
+        
+        # Find next hour between 7-22 (7am-10pm)
+        next_hour = now_est.replace(minute=0, second=0, microsecond=0) + timedelta(hours=1)
+        
+        # If outside monitoring window (before 7am or after 10pm), set to next 7am
+        if next_hour.hour < 7 or next_hour.hour > 22:
+            if next_hour.hour > 22:
+                next_hour = next_hour.replace(hour=7) + timedelta(days=1)
+            else:
+                next_hour = next_hour.replace(hour=7)
+                
+        next_check_time = next_hour.strftime('%I:%M %p EST')
+        
+        # Check if monitoring is active (between 7am-10pm EST)
+        monitoring_active = 7 <= now_est.hour <= 22
+        
+        return {
+            'company_count': company_count,
+            'total_jobs': total_jobs,
+            'recent_jobs': recent_jobs,
+            'next_check_time': next_check_time,
+            'user_email': user_email,
+            'monitoring_active': monitoring_active
+        }
+        
+    except Exception as e:
+        logger.error(f"Error getting dashboard stats: {e}")
+        # Return safe defaults
+        return {
+            'company_count': 0,
+            'total_jobs': 0,
+            'recent_jobs': [],
+            'next_check_time': 'Unknown',
+            'user_email': 'No email set',
+            'monitoring_active': False
+        }
+
+def get_company_job_counts(user_id):
+    """Get job counts for each company (last 30 days)."""
+    try:
+        db = get_db()
+        
+        # Get job counts per company for last 30 days, joining by company_name
+        results = db.execute(
+            '''SELECT uc.id as company_id, 
+                      COUNT(uj.id) as job_count,
+                      MAX(uj.found_date) as last_job_found
+               FROM user_companies uc
+               LEFT JOIN user_jobs uj ON uc.company_name = uj.company_name 
+                   AND uj.user_id = ? 
+                   AND uj.found_date >= date('now', '-30 days')
+               WHERE uc.user_id = ?
+               GROUP BY uc.id, uc.company_name''',
+            (user_id, user_id)
+        ).fetchall()
+        
+        # Convert to dict keyed by company_id
+        job_counts = {}
+        for row in results:
+            company_id = row['company_id']
+            job_counts[company_id] = {
+                'job_count': row['job_count'] or 0,
+                'last_job_found': row['last_job_found'] or None
+            }
+            
+        return job_counts
+        
+    except Exception as e:
+        logger.error(f"Error getting company job counts: {e}")
+        return {}
+
 def test_css_selectors(url, selectors_dict, base_url=None):
     """Test CSS selectors on a given URL."""
     try:
@@ -1482,36 +1621,73 @@ def logout():
 @app.route('/dashboard')
 @login_required
 def dashboard():
-    """User dashboard route."""
-    user = get_user_by_id(session['user_id'])
-    if not user:
-        session.clear()
-        flash('Session expired. Please log in again.', 'error')
-        return redirect(url_for('login'))
-    
-    return render_template('dashboard.html', current_user=user)
+    """User dashboard route with monitoring stats."""
+    try:
+        user = get_user_by_id(session['user_id'])
+        if not user:
+            session.clear()
+            flash('Session expired. Please log in again.', 'error')
+            return redirect(url_for('login'))
+        
+        stats = get_dashboard_stats(session['user_id'])
+        return render_template('dashboard.html', current_user=user, **stats)
+        
+    except Exception as e:
+        logger.error(f"Error loading dashboard for user {session['user_id']}: {e}")
+        # Return with safe defaults if stats fails
+        safe_stats = {
+            'company_count': 0,
+            'total_jobs': 0,
+            'recent_jobs': [],
+            'next_check_time': 'Unknown',
+            'user_email': 'No email set',
+            'monitoring_active': False
+        }
+        try:
+            user = get_user_by_id(session['user_id'])
+            return render_template('dashboard.html', current_user=user, **safe_stats)
+        except:
+            flash('An error occurred loading your dashboard. Please try again.', 'error')
+            return redirect(url_for('home'))
 
 @app.route('/profile')
 @login_required
 def profile():
     """User profile and company management."""
-    user = get_user_by_id(session['user_id'])
-    companies = get_user_companies(session['user_id'])
-    
-    # Parse JSON selectors for each company for the template
-    parsed_companies = []
-    for company in companies:
-        company_dict = dict(company)
-        if company_dict['selectors']:
-            try:
-                company_dict['selectors_json'] = json.loads(company_dict['selectors'])
-            except:
+    try:
+        user = get_user_by_id(session['user_id'])
+        companies = get_user_companies(session['user_id'])
+        job_counts = get_company_job_counts(session['user_id'])
+        
+        # Parse JSON selectors for each company for the template
+        parsed_companies = []
+        for company in companies:
+            company_dict = dict(company)
+            if company_dict['selectors']:
+                try:
+                    company_dict['selectors_json'] = json.loads(company_dict['selectors'])
+                except:
+                    company_dict['selectors_json'] = {}
+            else:
                 company_dict['selectors_json'] = {}
-        else:
-            company_dict['selectors_json'] = {}
-        parsed_companies.append(company_dict)
-    
-    return render_template('profile.html', current_user=user, companies=parsed_companies, popular_companies=POPULAR_COMPANIES)
+            
+            # Add job count data
+            company_id = company_dict['id']
+            if company_id in job_counts:
+                company_dict['job_count'] = job_counts[company_id]['job_count']
+                company_dict['last_job_found'] = job_counts[company_id]['last_job_found']
+            else:
+                company_dict['job_count'] = 0
+                company_dict['last_job_found'] = None
+                
+            parsed_companies.append(company_dict)
+        
+        return render_template('profile.html', current_user=user, companies=parsed_companies, popular_companies=POPULAR_COMPANIES)
+        
+    except Exception as e:
+        logger.error(f"Error loading profile for user {session['user_id']}: {e}")
+        flash('An error occurred loading your profile. Please try again.', 'error')
+        return redirect(url_for('dashboard'))
 
 @app.route('/api/companies', methods=['POST'])
 @login_required
@@ -1972,6 +2148,77 @@ def update_company(company_id):
         logger.error(f"Error updating company: {e}")
         return jsonify({'success': False, 'error': 'Failed to update company'})
 
+@app.route('/api/update_email', methods=['POST'])
+@login_required
+def update_email_api():
+    """Update user's email address."""
+    try:
+        data = request.json or {}
+        new_email = data.get('email', '').strip().lower()
+        
+        if not new_email:
+            return jsonify({'success': False, 'error': 'Email address is required'})
+        
+        # Validate email format
+        try:
+            validate_email(new_email)
+        except EmailNotValidError as e:
+            return jsonify({'success': False, 'error': f'Invalid email format: {str(e)}'})
+        
+        # Check if email is already taken by another user
+        db = get_db()
+        existing_user = db.execute(
+            'SELECT id FROM user_profiles WHERE email = ? AND id != ?',
+            (new_email, session['user_id'])
+        ).fetchone()
+        
+        if existing_user:
+            return jsonify({'success': False, 'error': 'Email address is already in use'})
+        
+        # Update user's email
+        db.execute(
+            'UPDATE user_profiles SET email = ? WHERE id = ?',
+            (new_email, session['user_id'])
+        )
+        db.commit()
+        
+        logger.info(f"User {session['username']} updated email to {new_email}")
+        return jsonify({
+            'success': True, 
+            'message': 'Email address updated successfully',
+            'email': new_email
+        })
+        
+    except Exception as e:
+        logger.error(f"Error updating email for user {session['user_id']}: {e}")
+        return jsonify({'success': False, 'error': 'Failed to update email address'})
+
+@app.route('/api/companies/<int:company_id>/delete', methods=['POST'])
+@login_required
+def remove_company_api(company_id):
+    """Remove/delete a company."""
+    try:
+        # Verify company belongs to user
+        company = get_company_by_id(company_id, session['user_id'])
+        if not company:
+            return jsonify({'success': False, 'error': 'Company not found'})
+        
+        db = get_db()
+        # Delete associated jobs first
+        db.execute('DELETE FROM user_jobs WHERE company_id = ? AND user_id = ?', 
+                   (company_id, session['user_id']))
+        # Delete the company
+        db.execute('DELETE FROM user_companies WHERE id = ? AND user_id = ?', 
+                   (company_id, session['user_id']))
+        db.commit()
+        
+        logger.info(f"User {session['username']} deleted company {company['company_name']}")
+        return jsonify({'success': True, 'message': f'Company "{company["company_name"]}" deleted successfully'})
+        
+    except Exception as e:
+        logger.error(f"Error deleting company {company_id}: {e}")
+        return jsonify({'success': False, 'error': 'Failed to delete company'})
+
 @app.errorhandler(404)
 def not_found(error):
     """Handle 404 errors."""
@@ -2299,6 +2546,105 @@ def save_job(user_id, company_id, job_data, company_name):
     except Exception as e:
         logger.error(f"Error saving job: {e}")
         return None
+
+def get_dashboard_stats(user_id):
+    """Get dashboard statistics for a user."""
+    try:
+        db = get_db()
+        
+        # Get company count
+        company_count = db.execute(
+            'SELECT COUNT(*) FROM user_companies WHERE user_id = ?', 
+            (user_id,)
+        ).fetchone()[0]
+        
+        # Get total jobs found
+        total_jobs = db.execute(
+            'SELECT COUNT(*) FROM user_jobs WHERE user_id = ?',
+            (user_id,)
+        ).fetchone()[0]
+        
+        # Get recent jobs (last 5)
+        recent_jobs_cursor = db.execute('''
+            SELECT title, company_name, location, salary, link, first_seen
+            FROM user_jobs 
+            WHERE user_id = ? 
+            ORDER BY first_seen DESC 
+            LIMIT 5
+        ''', (user_id,))
+        
+        recent_jobs = []
+        for row in recent_jobs_cursor.fetchall():
+            recent_jobs.append({
+                'title': row[0],
+                'company': row[1],
+                'location': row[2] or 'Location not specified',
+                'salary': row[3] or '',
+                'link': row[4],
+                'date_found': row[5][:10] if row[5] else ''
+            })
+        
+        # Get next hourly check time (Eastern timezone)
+        eastern = pytz.timezone('US/Eastern')
+        now = datetime.now(eastern)
+        
+        # Calculate next hour between 7am-10pm
+        next_hour = now.replace(minute=0, second=0, microsecond=0) + timedelta(hours=1)
+        if next_hour.hour < 7:
+            next_hour = next_hour.replace(hour=7)
+        elif next_hour.hour > 22:
+            next_hour = (next_hour + timedelta(days=1)).replace(hour=7)
+        
+        # Get user email
+        user = get_user_by_id(user_id)
+        user_email = user.get('email', '') if user else ''
+        
+        return {
+            'company_count': company_count,
+            'total_jobs': total_jobs,
+            'recent_jobs': recent_jobs,
+            'next_check_time': next_hour.strftime('%Y-%m-%d %H:%M %Z'),
+            'user_email': user_email,
+            'monitoring_active': company_count > 0
+        }
+        
+    except Exception as e:
+        logger.error(f"Error getting dashboard stats for user {user_id}: {e}")
+        return {
+            'company_count': 0,
+            'total_jobs': 0,
+            'recent_jobs': [],
+            'next_check_time': 'N/A',
+            'user_email': '',
+            'monitoring_active': False
+        }
+
+def get_company_job_counts(user_id, days=30):
+    """Get job counts per company for the last N days."""
+    try:
+        db = get_db()
+        cursor = db.execute('''
+            SELECT uc.id, uc.company_name, COUNT(uj.id) as job_count,
+                   MAX(uj.first_seen) as last_job_found
+            FROM user_companies uc
+            LEFT JOIN user_jobs uj ON uc.id = uj.company_id 
+                AND uj.first_seen >= datetime('now', '-{} days')
+            WHERE uc.user_id = ?
+            GROUP BY uc.id, uc.company_name
+        '''.format(days), (user_id,))
+        
+        results = {}
+        for row in cursor.fetchall():
+            results[row[0]] = {
+                'company_name': row[1],
+                'job_count': row[2],
+                'last_job_found': row[3][:10] if row[3] else None
+            }
+        
+        return results
+    except Exception as e:
+        logger.error(f"Error getting company job counts for user {user_id}: {e}")
+        return {}
 
 def run_scheduler():
     """Main scheduler entry point with graceful shutdown handling."""

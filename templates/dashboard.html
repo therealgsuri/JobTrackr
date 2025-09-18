@@ -24,33 +24,43 @@
 
         <!-- Quick Stats -->
         <div class="row mb-4">
-            <div class="col-md-4">
+            <div class="col-md-3">
                 <div class="card text-center">
                     <div class="card-body">
                         <i class="bi bi-building text-primary" style="font-size: 2rem;"></i>
                         <h5 class="card-title mt-2">Companies</h5>
-                        <h3 class="text-primary">0</h3>
-                        <p class="card-text">Companies being monitored</p>
+                        <h3 class="text-primary">{{ stats.company_count }}</h3>
+                        <p class="card-text">Being monitored</p>
                     </div>
                 </div>
             </div>
-            <div class="col-md-4">
+            <div class="col-md-3">
                 <div class="card text-center">
                     <div class="card-body">
                         <i class="bi bi-search text-success" style="font-size: 2rem;"></i>
                         <h5 class="card-title mt-2">Jobs Found</h5>
-                        <h3 class="text-success">0</h3>
-                        <p class="card-text">Job opportunities discovered</p>
+                        <h3 class="text-success">{{ stats.total_jobs }}</h3>
+                        <p class="card-text">Opportunities discovered</p>
                     </div>
                 </div>
             </div>
-            <div class="col-md-4">
+            <div class="col-md-3">
                 <div class="card text-center">
                     <div class="card-body">
-                        <i class="bi bi-calendar-check text-warning" style="font-size: 2rem;"></i>
-                        <h5 class="card-title mt-2">Active Since</h5>
-                        <h3 class="text-warning">{{ current_user.created_at[:10] }}</h3>
-                        <p class="card-text">Member since</p>
+                        <i class="bi bi-clock text-warning" style="font-size: 2rem;"></i>
+                        <h5 class="card-title mt-2">Next Check</h5>
+                        <h6 class="text-warning">{{ stats.next_check_time }}</h6>
+                        <p class="card-text">Automated monitoring</p>
+                    </div>
+                </div>
+            </div>
+            <div class="col-md-3">
+                <div class="card text-center">
+                    <div class="card-body">
+                        <i class="bi bi-envelope text-info" style="font-size: 2rem;"></i>
+                        <h5 class="card-title mt-2">Alerts Sent To</h5>
+                        <h6 class="text-info">{{ stats.user_email or 'Email not set' }}</h6>
+                        <p class="card-text">Notification email</p>
                     </div>
                 </div>
             </div>
@@ -81,18 +91,82 @@
             </div>
         </div>
 
-        <!-- Coming Soon Section -->
-        <div class="alert alert-info mt-4" role="alert">
-            <h5 class="alert-heading"><i class="bi bi-info-circle"></i> Coming Soon!</h5>
-            <p>We're working hard to bring you powerful job monitoring features:</p>
-            <ul>
-                <li>Add and manage companies to monitor</li>
-                <li>Automatic job discovery and alerts</li>
-                <li>Application tracking and status updates</li>
-                <li>Advanced filtering and search capabilities</li>
-            </ul>
-            <hr>
-            <p class="mb-0">Stay tuned for these exciting features!</p>
+        <!-- Recent Jobs -->
+        {% if stats.recent_jobs %}
+        <div class="card mt-4">
+            <div class="card-header d-flex justify-content-between align-items-center">
+                <h5 class="mb-0"><i class="bi bi-clock-history"></i> Recent Jobs Found</h5>
+                <span class="badge bg-primary">{{ stats.recent_jobs|length }} Latest</span>
+            </div>
+            <div class="card-body">
+                <div class="row">
+                    {% for job in stats.recent_jobs %}
+                    <div class="col-md-6 mb-3">
+                        <div class="card h-100 border-left-success">
+                            <div class="card-body">
+                                <h6 class="card-title">
+                                    {% if job.link %}
+                                        <a href="{{ job.link }}" target="_blank" class="text-decoration-none">
+                                            {{ job.title }}
+                                        </a>
+                                    {% else %}
+                                        {{ job.title }}
+                                    {% endif %}
+                                </h6>
+                                <p class="card-text">
+                                    <small class="text-muted">
+                                        <i class="bi bi-building"></i> {{ job.company }}<br>
+                                        <i class="bi bi-geo-alt"></i> {{ job.location }}<br>
+                                        {% if job.salary %}
+                                            <i class="bi bi-currency-dollar"></i> {{ job.salary }}<br>
+                                        {% endif %}
+                                        <i class="bi bi-calendar"></i> Found: {{ job.date_found }}
+                                    </small>
+                                </p>
+                                {% if job.link %}
+                                <a href="{{ job.link }}" target="_blank" class="btn btn-sm btn-outline-primary">
+                                    <i class="bi bi-box-arrow-up-right"></i> Apply
+                                </a>
+                                {% endif %}
+                            </div>
+                        </div>
+                    </div>
+                    {% endfor %}
+                </div>
+            </div>
+        </div>
+        {% endif %}
+
+        <!-- Monitoring Status -->
+        <div class="alert {% if stats.monitoring_active %}alert-success{% else %}alert-warning{% endif %} mt-4" role="alert">
+            <h5 class="alert-heading">
+                <i class="bi bi-{% if stats.monitoring_active %}check-circle{% else %}exclamation-triangle{% endif %}"></i> 
+                Monitoring Status
+            </h5>
+            {% if stats.monitoring_active %}
+                <p>
+                    <strong>✅ Active!</strong> Your PM Job Monitor is actively tracking {{ stats.company_count }} 
+                    {% if stats.company_count == 1 %}company{% else %}companies{% endif %} for new job opportunities.
+                </p>
+                <hr>
+                <p class="mb-0">
+                    <strong>What's happening:</strong><br>
+                    • Hourly checks from 7am-10pm EST<br>
+                    • Daily summary emails at 7am EST<br>
+                    • Instant alerts sent to {{ stats.user_email }}<br>
+                    • Next check: {{ stats.next_check_time }}
+                </p>
+            {% else %}
+                <p>
+                    <strong>⚠️ Setup Required:</strong> Add companies to your profile to start monitoring PM job opportunities.
+                </p>
+                <hr>
+                <p class="mb-0">
+                    <a href="{{ url_for('profile') }}" class="btn btn-warning">
+                        <i class="bi bi-plus-circle"></i> Add Companies to Monitor
+                    </a>
+                </p>
+            {% endif %}
         </div>
     </div>
 </div>
