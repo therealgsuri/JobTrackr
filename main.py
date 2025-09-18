@@ -8,6 +8,10 @@ from flask import Flask, render_template, render_template_string, g, request, se
 from werkzeug.security import generate_password_hash, check_password_hash
 import trafilatura
 import requests
+import time
+import re
+from bs4 import BeautifulSoup
+from urllib.parse import urljoin, urlparse
 
 # Configure logging
 logging.basicConfig(
@@ -281,6 +285,385 @@ def test_css_selectors(url, selectors_dict, base_url=None):
     except Exception as e:
         return {'success': False, 'error': str(e)}
 
+# ============================================================================
+# JOB SCRAPING ENGINE
+# ============================================================================
+
+# US state names and abbreviations for location filtering
+US_STATES = {
+    'alabama', 'al', 'alaska', 'ak', 'arizona', 'az', 'arkansas', 'ar', 'california', 'ca',
+    'colorado', 'co', 'connecticut', 'ct', 'delaware', 'de', 'florida', 'fl', 'georgia', 'ga',
+    'hawaii', 'hi', 'idaho', 'id', 'illinois', 'il', 'indiana', 'in', 'iowa', 'ia',
+    'kansas', 'ks', 'kentucky', 'ky', 'louisiana', 'la', 'maine', 'me', 'maryland', 'md',
+    'massachusetts', 'ma', 'michigan', 'mi', 'minnesota', 'mn', 'mississippi', 'ms',
+    'missouri', 'mo', 'montana', 'mt', 'nebraska', 'ne', 'nevada', 'nv', 'new hampshire', 'nh',
+    'new jersey', 'nj', 'new mexico', 'nm', 'new york', 'ny', 'north carolina', 'nc',
+    'north dakota', 'nd', 'ohio', 'oh', 'oklahoma', 'ok', 'oregon', 'or', 'pennsylvania', 'pa',
+    'rhode island', 'ri', 'south carolina', 'sc', 'south dakota', 'sd', 'tennessee', 'tn',
+    'texas', 'tx', 'utah', 'ut', 'vermont', 'vt', 'virginia', 'va', 'washington', 'wa',
+    'west virginia', 'wv', 'wisconsin', 'wi', 'wyoming', 'wy'
+}
+
+# Major US cities for location filtering
+US_CITIES = {
+    'new york', 'los angeles', 'chicago', 'houston', 'phoenix', 'philadelphia', 'san antonio',
+    'san diego', 'dallas', 'san jose', 'austin', 'jacksonville', 'fort worth', 'columbus',
+    'charlotte', 'san francisco', 'indianapolis', 'seattle', 'denver', 'washington', 'boston',
+    'el paso', 'nashville', 'detroit', 'oklahoma city', 'portland', 'las vegas', 'memphis',
+    'louisville', 'baltimore', 'milwaukee', 'albuquerque', 'tucson', 'fresno', 'mesa',
+    'sacramento', 'atlanta', 'kansas city', 'colorado springs', 'omaha', 'raleigh', 'miami',
+    'long beach', 'virginia beach', 'oakland', 'minneapolis', 'tulsa', 'arlington', 'tampa',
+    'new orleans', 'wichita', 'cleveland', 'bakersfield', 'aurora', 'anaheim', 'honolulu',
+    'santa ana', 'riverside', 'corpus christi', 'lexington', 'stockton', 'henderson',
+    'saint paul', 'st paul', 'cincinnati', 'pittsburgh', 'greensboro', 'anchorage', 'plano',
+    'lincoln', 'orlando', 'irvine', 'newark', 'toledo', 'durham', 'chula vista', 'fort wayne',
+    'jersey city', 'st petersburg', 'laredo', 'madison', 'chandler', 'buffalo', 'lubbock',
+    'scottsdale', 'reno', 'glendale', 'gilbert', 'winston salem', 'north las vegas', 'norfolk',
+    'chesapeake', 'garland', 'irving', 'hialeah', 'fremont', 'boise', 'richmond', 'baton rouge',
+    'spokane', 'des moines', 'modesto', 'fayetteville', 'tacoma', 'oxnard', 'fontana',
+    'columbus', 'montgomery', 'moreno valley', 'shreveport', 'aurora', 'yonkers', 'akron',
+    'huntington beach', 'little rock', 'augusta', 'amarillo', 'glendale', 'mobile',
+    'grand rapids', 'salt lake city', 'tallahassee', 'huntsville', 'grand prairie',
+    'knoxville', 'worcester', 'newport news', 'brownsville', 'santa clarita', 'providence',
+    'overland park', 'garden grove', 'chattanooga', 'oceanside', 'jackson', 'fort lauderdale',
+    'santa rosa', 'rancho cucamonga', 'port st lucie', 'tempe', 'ontario', 'vancouver',
+    'cape coral', 'sioux falls', 'springfield', 'peoria', 'pembroke pines', 'elk grove',
+    'salem', 'lancaster', 'corona', 'eugene', 'palmdale', 'salinas', 'springfield',
+    'pasadena', 'fort collins', 'hayward', 'pomona', 'cary', 'rockford', 'alexandria',
+    'escondido', 'torrance', 'bridgeport', 'savannah', 'sunnyvale', 'warren', 'stamford',
+    'hampton', 'mcallen', 'lakewood', 'columbia', 'orange', 'clearwater', 'thornton'
+}
+
+# Remote work keywords
+REMOTE_KEYWORDS = {
+    'remote', 'work from home', 'wfh', 'distributed', 'telecommute', 'home-based',
+    'virtual', 'anywhere', 'remote work', 'remote position', 'remote role',
+    'work remotely', 'remote opportunity', 'home office', 'virtual position',
+    'virtual role', 'remote job', 'work from anywhere', 'fully remote', 'remote first'
+}
+
+def is_valid_location(location_text):
+    """Check if a job location is valid (Remote OR USA)."""
+    if not location_text:
+        return False
+    
+    location_lower = location_text.lower().strip()
+    
+    # Check for remote keywords
+    for keyword in REMOTE_KEYWORDS:
+        if keyword in location_lower:
+            logger.debug(f"Location '{location_text}' matches remote keyword: {keyword}")
+            return True
+    
+    # Check for US states
+    for state in US_STATES:
+        if state in location_lower:
+            logger.debug(f"Location '{location_text}' matches US state: {state}")
+            return True
+    
+    # Check for US cities
+    for city in US_CITIES:
+        if city in location_lower:
+            logger.debug(f"Location '{location_text}' matches US city: {city}")
+            return True
+    
+    # Check for common US patterns
+    us_patterns = [
+        r'\b(usa|united states|us)\b',
+        r'\b[A-Z]{2}\s*,?\s*(usa|us)\b',  # State abbreviation + USA
+        r'\b\w+\s*,\s*[A-Z]{2}\b',       # City, State format
+    ]
+    
+    for pattern in us_patterns:
+        if re.search(pattern, location_lower, re.IGNORECASE):
+            logger.debug(f"Location '{location_text}' matches US pattern: {pattern}")
+            return True
+    
+    logger.debug(f"Location '{location_text}' does not match any valid criteria")
+    return False
+
+def is_product_manager_role(job_title):
+    """Check if a job title is a Product Manager role."""
+    if not job_title:
+        return False
+    
+    title_lower = job_title.lower().strip()
+    
+    # Must contain both 'product' and 'manager' (or variations)
+    has_product = any(keyword in title_lower for keyword in [
+        'product', 'prod'
+    ])
+    
+    has_manager = any(keyword in title_lower for keyword in [
+        'manager', 'mgr', 'management', 'lead', 'director', 'vp', 'vice president',
+        'head of', 'chief', 'principal', 'senior', 'sr', 'associate', 'junior', 'jr'
+    ])
+    
+    is_pm_role = has_product and has_manager
+    
+    if is_pm_role:
+        logger.debug(f"Job title '{job_title}' identified as Product Manager role")
+    else:
+        logger.debug(f"Job title '{job_title}' not a Product Manager role (product: {has_product}, manager: {has_manager})")
+    
+    return is_pm_role
+
+def extract_salary_info(text):
+    """Extract salary information from job text."""
+    if not text:
+        return None
+    
+    # Common salary patterns
+    salary_patterns = [
+        r'\$[\d,]+(?:\.d{2})?(?:\s*-\s*\$[\d,]+(?:\.d{2})?)?(?:\s*(?:per\s+)?(?:year|annual|yearly|k|K))?',
+        r'[\d,]+(?:\s*-\s*[\d,]+)?\s*(?:k|K)(?:\s*(?:per\s+)?(?:year|annual|yearly))?',
+        r'[\d,]+(?:\s*-\s*[\d,]+)?\s*(?:per\s+)?(?:year|annual|yearly)',
+    ]
+    
+    for pattern in salary_patterns:
+        matches = re.findall(pattern, text, re.IGNORECASE)
+        if matches:
+            return matches[0].strip()
+    
+    return None
+
+def scrape_company(company_config):
+    """Scrape jobs from a company's career page.
+    
+    Args:
+        company_config: Dictionary with keys:
+            - company_name: str
+            - company_url: str  
+            - industry: str
+            - base_url: str (optional)
+            - selectors: dict with keys: title, location, link, description (optional)
+    
+    Returns:
+        List of job dictionaries with keys:
+            - job_title: str
+            - location: str
+            - company: str
+            - industry: str
+            - salary: str (optional)
+            - apply_link: str
+    """
+    
+    jobs = []
+    company_name = company_config.get('company_name', 'Unknown')
+    company_url = company_config.get('company_url', '')
+    industry = company_config.get('industry', 'Technology')
+    base_url = company_config.get('base_url', '')
+    selectors = company_config.get('selectors', {})
+    
+    logger.info(f"Starting job scraping for {company_name} at {company_url}")
+    
+    if not company_url or not selectors:
+        logger.error(f"Missing required configuration for {company_name}: url={bool(company_url)}, selectors={bool(selectors)}")
+        return jobs
+    
+    try:
+        # Rate limiting - wait 2-3 seconds between requests
+        time.sleep(2.5)
+        
+        # Set up headers to avoid blocking
+        headers = {
+            'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36',
+            'Accept': 'text/html,application/xhtml+xml,application/xml;q=0.9,image/webp,*/*;q=0.8',
+            'Accept-Language': 'en-US,en;q=0.5',
+            'Accept-Encoding': 'gzip, deflate',
+            'Connection': 'keep-alive',
+            'Upgrade-Insecure-Requests': '1',
+        }
+        
+        # Basic URL validation for security
+        if not company_url.startswith(('http://', 'https://')):
+            logger.error(f"Invalid URL for {company_name}: {company_url}")
+            return jobs
+        
+        # Block internal URLs for security
+        parsed = urlparse(company_url)
+        if parsed.hostname in ['localhost', '127.0.0.1', '0.0.0.0'] or \
+           (parsed.hostname and (parsed.hostname.startswith('192.168.') or parsed.hostname.startswith('10.'))):
+            logger.error(f"Internal URL blocked for security: {company_url}")
+            return jobs
+        
+        logger.info(f"Fetching {company_url} for {company_name}")
+        
+        # Make request with timeout
+        response = requests.get(company_url, headers=headers, timeout=30)
+        response.raise_for_status()
+        
+        # Parse with BeautifulSoup
+        soup = BeautifulSoup(response.content, 'html.parser')
+        
+        logger.info(f"Successfully fetched and parsed page for {company_name}")
+        
+        # Extract job elements based on selectors
+        title_selector = selectors.get('title', '')
+        location_selector = selectors.get('location', '')
+        link_selector = selectors.get('link', '')
+        description_selector = selectors.get('description', '')
+        
+        if not all([title_selector, location_selector, link_selector]):
+            logger.error(f"Missing required selectors for {company_name}: title={bool(title_selector)}, location={bool(location_selector)}, link={bool(link_selector)}")
+            return jobs
+        
+        # Find job listings
+        job_elements = soup.select(title_selector)
+        logger.info(f"Found {len(job_elements)} potential job elements for {company_name}")
+        
+        for i, job_element in enumerate(job_elements):
+            try:
+                # Extract job title
+                job_title = job_element.get_text(strip=True)
+                
+                if not job_title:
+                    logger.debug(f"Empty job title for element {i} at {company_name}")
+                    continue
+                
+                # Filter for Product Manager roles
+                if not is_product_manager_role(job_title):
+                    logger.debug(f"Skipping non-PM role: {job_title}")
+                    continue
+                
+                # Extract location (try multiple strategies)
+                location = ''
+                
+                # Strategy 1: Look for location in same parent element
+                parent = job_element.parent if job_element.parent else job_element
+                location_element = parent.select_one(location_selector)
+                if location_element:
+                    location = location_element.get_text(strip=True)
+                
+                # Strategy 2: Look for location in the document using the selector
+                if not location:
+                    all_locations = soup.select(location_selector)
+                    if i < len(all_locations):
+                        location = all_locations[i].get_text(strip=True)
+                
+                # Filter for valid locations (Remote OR USA)
+                if not is_valid_location(location):
+                    logger.debug(f"Skipping job with invalid location: {job_title} - {location}")
+                    continue
+                
+                # Extract apply link
+                apply_link = ''
+                
+                # Strategy 1: Look for link in the job title element itself
+                if job_element.name == 'a':
+                    apply_link = job_element.get('href', '')
+                else:
+                    # Strategy 2: Look for link within the job element
+                    link_element = job_element.find('a') or job_element.select_one(link_selector)
+                    if link_element:
+                        apply_link = link_element.get('href', '')
+                
+                # Strategy 3: Look for link in parent element
+                if not apply_link and parent:
+                    link_element = parent.select_one(link_selector)
+                    if link_element:
+                        apply_link = link_element.get('href', '')
+                
+                # Resolve relative URLs
+                if apply_link:
+                    if apply_link.startswith('/'):
+                        # Use base_url if provided, otherwise derive from company_url
+                        base = base_url.rstrip('/') if base_url else f"{parsed.scheme}://{parsed.netloc}"
+                        apply_link = f"{base}{apply_link}"
+                    elif not apply_link.startswith(('http://', 'https://')):
+                        # Relative URL without leading slash
+                        base = base_url.rstrip('/') if base_url else company_url.rstrip('/')
+                        apply_link = f"{base}/{apply_link}"
+                
+                if not apply_link:
+                    logger.debug(f"No apply link found for job: {job_title}")
+                    continue
+                
+                # Extract salary if description selector is provided
+                salary = None
+                if description_selector:
+                    try:
+                        desc_element = parent.select_one(description_selector)
+                        if desc_element:
+                            desc_text = desc_element.get_text(strip=True)
+                            salary = extract_salary_info(desc_text)
+                    except Exception as e:
+                        logger.debug(f"Error extracting salary for {job_title}: {e}")
+                
+                # Create job dictionary
+                job = {
+                    'job_title': job_title,
+                    'location': location,
+                    'company': company_name,
+                    'industry': industry,
+                    'salary': salary,
+                    'apply_link': apply_link
+                }
+                
+                jobs.append(job)
+                logger.info(f"Successfully extracted PM job: {job_title} at {location} - {company_name}")
+                
+            except Exception as e:
+                logger.error(f"Error processing job element {i} for {company_name}: {e}")
+                continue
+        
+        logger.info(f"Completed scraping for {company_name}: found {len(jobs)} Product Manager jobs")
+        return jobs
+        
+    except requests.exceptions.Timeout:
+        logger.error(f"Timeout while fetching {company_url} for {company_name}")
+    except requests.exceptions.RequestException as e:
+        logger.error(f"Network error while fetching {company_name}: {e}")
+    except Exception as e:
+        logger.error(f"Unexpected error while scraping {company_name}: {e}")
+    
+    return jobs
+
+def scrape_all_companies(user_id):
+    """Scrape jobs from all active companies for a user.
+    
+    Args:
+        user_id: int - The user's ID
+    
+    Returns:
+        List of all job dictionaries found across companies
+    """
+    
+    all_jobs = []
+    companies = get_user_companies(user_id)
+    
+    # Filter for active companies only
+    active_companies = [c for c in companies if c['is_active']]
+    
+    logger.info(f"Starting job scraping for user {user_id}: {len(active_companies)} active companies")
+    
+    for company in active_companies:
+        try:
+            # Parse selectors from JSON
+            selectors = {}
+            if company['selectors']:
+                selectors = json.loads(company['selectors'])
+            
+            company_config = {
+                'company_name': company['company_name'],
+                'company_url': company['company_url'],
+                'industry': company['industry'],
+                'base_url': company['base_url'] or '',
+                'selectors': selectors
+            }
+            
+            company_jobs = scrape_company(company_config)
+            all_jobs.extend(company_jobs)
+            
+            logger.info(f"Scraped {len(company_jobs)} jobs from {company['company_name']}")
+            
+        except Exception as e:
+            logger.error(f"Error scraping company {company['company_name']}: {e}")
+            continue
+    
+    logger.info(f"Total jobs found for user {user_id}: {len(all_jobs)}")
+    return all_jobs
+
 @app.route('/')
 def home():
     """Homepage route - redirect to dashboard if logged in, otherwise to login."""
@@ -526,6 +909,60 @@ def delete_company(company_id):
     except Exception as e:
         logger.error(f"Error deleting company: {e}")
         return jsonify({'success': False, 'error': 'Failed to delete company'})
+
+@app.route('/api/companies/scrape/<int:company_id>', methods=['POST'])
+@login_required
+def scrape_company_api(company_id):
+    """Scrape jobs from a specific company."""
+    try:
+        company = get_company_by_id(company_id, session['user_id'])
+        if not company:
+            return jsonify({'success': False, 'error': 'Company not found'})
+        
+        # Parse selectors from JSON
+        selectors = {}
+        if company['selectors']:
+            selectors = json.loads(company['selectors'])
+        
+        company_config = {
+            'company_name': company['company_name'],
+            'company_url': company['company_url'],
+            'industry': company['industry'],
+            'base_url': company['base_url'] or '',
+            'selectors': selectors
+        }
+        
+        jobs = scrape_company(company_config)
+        
+        logger.info(f"User {session['username']} scraped {len(jobs)} jobs from {company['company_name']}")
+        return jsonify({
+            'success': True, 
+            'jobs': jobs,
+            'company': company['company_name'],
+            'count': len(jobs)
+        })
+        
+    except Exception as e:
+        logger.error(f"Error in scrape company API: {e}")
+        return jsonify({'success': False, 'error': 'Failed to scrape company jobs'})
+
+@app.route('/api/scrape-all', methods=['POST'])
+@login_required
+def scrape_all_api():
+    """Scrape jobs from all active companies for the current user."""
+    try:
+        jobs = scrape_all_companies(session['user_id'])
+        
+        logger.info(f"User {session['username']} scraped {len(jobs)} total jobs from all companies")
+        return jsonify({
+            'success': True,
+            'jobs': jobs,
+            'total_count': len(jobs)
+        })
+        
+    except Exception as e:
+        logger.error(f"Error in scrape all API: {e}")
+        return jsonify({'success': False, 'error': 'Failed to scrape jobs from companies'})
 
 @app.route('/api/companies/test-selectors', methods=['POST'])
 @login_required
