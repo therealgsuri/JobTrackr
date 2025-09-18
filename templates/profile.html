@@ -1,0 +1,595 @@
+{% extends "base.html" %}
+
+{% block title %}Company Management - PM Job Monitor{% endblock %}
+
+{% block content %}
+<div class="row">
+    <div class="col-12">
+        <!-- Header -->
+        <div class="d-flex justify-content-between align-items-center mb-4">
+            <div>
+                <h2><i class="bi bi-building"></i> Company Management</h2>
+                <p class="text-muted">Manage companies you want to monitor for PM job opportunities</p>
+            </div>
+            <button class="btn btn-primary" data-bs-toggle="modal" data-bs-target="#addCompanyModal">
+                <i class="bi bi-plus-circle"></i> Add Company
+            </button>
+        </div>
+
+        <!-- Company Stats -->
+        <div class="row mb-4">
+            <div class="col-md-3">
+                <div class="card text-center bg-primary text-white">
+                    <div class="card-body">
+                        <h3>{{ companies|selectattr("is_active")|list|length }}</h3>
+                        <p class="mb-0">Active Companies</p>
+                    </div>
+                </div>
+            </div>
+            <div class="col-md-3">
+                <div class="card text-center bg-secondary text-white">
+                    <div class="card-body">
+                        <h3>{{ companies|rejectattr("is_active")|list|length }}</h3>
+                        <p class="mb-0">Inactive Companies</p>
+                    </div>
+                </div>
+            </div>
+            <div class="col-md-3">
+                <div class="card text-center bg-success text-white">
+                    <div class="card-body">
+                        <h3>{{ companies|length }}</h3>
+                        <p class="mb-0">Total Companies</p>
+                    </div>
+                </div>
+            </div>
+            <div class="col-md-3">
+                <div class="card text-center bg-info text-white">
+                    <div class="card-body">
+                        <h3>0</h3>
+                        <p class="mb-0">Jobs Found</p>
+                    </div>
+                </div>
+            </div>
+        </div>
+
+        <!-- Companies List -->
+        <div class="card">
+            <div class="card-header">
+                <h5 class="mb-0"><i class="bi bi-list-ul"></i> Your Companies</h5>
+            </div>
+            <div class="card-body">
+                {% if companies %}
+                    <div class="row" id="companiesContainer">
+                        {% for company in companies %}
+                        <div class="col-md-6 col-lg-4 mb-3" data-company-id="{{ company.id }}">
+                            <div class="card h-100 company-card">
+                                <div class="card-body">
+                                    <div class="d-flex justify-content-between align-items-start mb-2">
+                                        <h6 class="card-title mb-0">{{ company.company_name }}</h6>
+                                        <div class="dropdown">
+                                            <button class="btn btn-sm btn-outline-secondary" data-bs-toggle="dropdown">
+                                                <i class="bi bi-three-dots"></i>
+                                            </button>
+                                            <ul class="dropdown-menu">
+                                                <li><a class="dropdown-item" href="#" onclick="editCompany({{ company.id }}, '{{ company.company_name }}', '{{ company.industry }}', '{{ company.company_url }}', '{{ company.base_url or '' }}', {{ company.selectors_json|tojson }})">
+                                                    <i class="bi bi-pencil"></i> Edit
+                                                </a></li>
+                                                <li><a class="dropdown-item" href="#" onclick="testSelectors({{ company.id }}, '{{ company.company_url }}', {{ company.selectors_json|tojson }})">
+                                                    <i class="bi bi-gear"></i> Test Selectors
+                                                </a></li>
+                                                <li><a class="dropdown-item" href="#" onclick="toggleCompany({{ company.id }})">
+                                                    <i class="bi bi-{% if company.is_active %}pause{% else %}play{% endif %}"></i> 
+                                                    {% if company.is_active %}Deactivate{% else %}Activate{% endif %}
+                                                </a></li>
+                                                <li><hr class="dropdown-divider"></li>
+                                                <li><a class="dropdown-item text-danger" href="#" onclick="deleteCompany({{ company.id }}, '{{ company.company_name }}')">
+                                                    <i class="bi bi-trash"></i> Delete
+                                                </a></li>
+                                            </ul>
+                                        </div>
+                                    </div>
+                                    <p class="card-text text-muted small">{{ company.industry }}</p>
+                                    <p class="card-text"><small class="text-muted">{{ company.company_url[:50] }}...</small></p>
+                                    <div class="d-flex justify-content-between align-items-center">
+                                        <span class="badge bg-{% if company.is_active %}success{% else %}secondary{% endif %}">
+                                            {% if company.is_active %}Active{% else %}Inactive{% endif %}
+                                        </span>
+                                        <small class="text-muted">Added {{ company.created_at[:10] }}</small>
+                                    </div>
+                                </div>
+                            </div>
+                        </div>
+                        {% endfor %}
+                    </div>
+                {% else %}
+                    <div class="text-center py-5">
+                        <i class="bi bi-building text-muted" style="font-size: 4rem;"></i>
+                        <h4 class="text-muted mt-3">No Companies Added Yet</h4>
+                        <p class="text-muted">Start by adding companies you want to monitor for job opportunities</p>
+                        <button class="btn btn-primary" data-bs-toggle="modal" data-bs-target="#addCompanyModal">
+                            <i class="bi bi-plus-circle"></i> Add Your First Company
+                        </button>
+                    </div>
+                {% endif %}
+            </div>
+        </div>
+    </div>
+</div>
+
+<!-- Add Company Modal -->
+<div class="modal fade" id="addCompanyModal" tabindex="-1">
+    <div class="modal-dialog modal-lg">
+        <div class="modal-content">
+            <div class="modal-header">
+                <h5 class="modal-title"><i class="bi bi-plus-circle"></i> Add Company</h5>
+                <button type="button" class="btn-close" data-bs-dismiss="modal"></button>
+            </div>
+            <div class="modal-body">
+                <!-- Tabs -->
+                <ul class="nav nav-tabs" id="addCompanyTabs">
+                    <li class="nav-item">
+                        <button class="nav-link active" id="popular-tab" data-bs-toggle="tab" data-bs-target="#popular-companies">
+                            <i class="bi bi-star"></i> Popular Companies
+                        </button>
+                    </li>
+                    <li class="nav-item">
+                        <button class="nav-link" id="custom-tab" data-bs-toggle="tab" data-bs-target="#custom-company">
+                            <i class="bi bi-pencil"></i> Custom Company
+                        </button>
+                    </li>
+                </ul>
+
+                <div class="tab-content mt-3">
+                    <!-- Popular Companies Tab -->
+                    <div class="tab-pane fade show active" id="popular-companies">
+                        <p class="text-muted">Select from pre-configured popular companies:</p>
+                        <form id="popularCompanyForm">
+                            <div class="row">
+                                {% for key, company in popular_companies.items() %}
+                                <div class="col-md-6 mb-3">
+                                    <div class="form-check">
+                                        <input class="form-check-input" type="radio" name="company_key" value="{{ key }}" id="{{ key }}">
+                                        <label class="form-check-label" for="{{ key }}">
+                                            <div class="d-flex align-items-center">
+                                                <div>
+                                                    <strong>{{ company.company_name }}</strong><br>
+                                                    <small class="text-muted">{{ company.industry }}</small>
+                                                </div>
+                                            </div>
+                                        </label>
+                                    </div>
+                                </div>
+                                {% endfor %}
+                            </div>
+                        </form>
+                    </div>
+
+                    <!-- Custom Company Tab -->
+                    <div class="tab-pane fade" id="custom-company">
+                        <form id="customCompanyForm">
+                            <div class="row">
+                                <div class="col-md-6 mb-3">
+                                    <label class="form-label">Company Name <span class="text-danger">*</span></label>
+                                    <input type="text" class="form-control" name="company_name" required placeholder="e.g., Microsoft">
+                                </div>
+                                <div class="col-md-6 mb-3">
+                                    <label class="form-label">Industry</label>
+                                    <input type="text" class="form-control" name="industry" placeholder="e.g., Technology">
+                                </div>
+                            </div>
+
+                            <div class="mb-3">
+                                <label class="form-label">Jobs Page URL <span class="text-danger">*</span></label>
+                                <input type="url" class="form-control" name="company_url" required placeholder="https://company.com/careers">
+                            </div>
+
+                            <div class="mb-3">
+                                <label class="form-label">Base URL</label>
+                                <input type="url" class="form-control" name="base_url" placeholder="https://company.com">
+                                <div class="form-text">Base URL for relative links (optional)</div>
+                            </div>
+
+                            <h6 class="mt-4 mb-3">CSS Selectors <i class="bi bi-info-circle" data-bs-toggle="tooltip" title="CSS selectors to identify job elements on the page"></i></h6>
+                            
+                            <div class="row">
+                                <div class="col-md-6 mb-3">
+                                    <label class="form-label">Job Container <span class="text-danger">*</span></label>
+                                    <input type="text" class="form-control" name="job_container" required placeholder="e.g., .job-listing">
+                                    <div class="form-text">Container for each job listing</div>
+                                </div>
+                                <div class="col-md-6 mb-3">
+                                    <label class="form-label">Job Title <span class="text-danger">*</span></label>
+                                    <input type="text" class="form-control" name="title" required placeholder="e.g., h3.job-title">
+                                    <div class="form-text">Job title element</div>
+                                </div>
+                            </div>
+
+                            <div class="row">
+                                <div class="col-md-6 mb-3">
+                                    <label class="form-label">Location</label>
+                                    <input type="text" class="form-control" name="location" placeholder="e.g., .job-location">
+                                </div>
+                                <div class="col-md-6 mb-3">
+                                    <label class="form-label">Link</label>
+                                    <input type="text" class="form-control" name="link" placeholder="e.g., a.job-link">
+                                </div>
+                            </div>
+
+                            <div class="mb-3">
+                                <label class="form-label">Salary</label>
+                                <input type="text" class="form-control" name="salary" placeholder="e.g., .job-salary">
+                            </div>
+
+                            <div class="alert alert-info">
+                                <i class="bi bi-lightbulb"></i> 
+                                <strong>Tip:</strong> Use browser developer tools to inspect the job listings page and find the appropriate CSS selectors.
+                            </div>
+                        </form>
+                    </div>
+                </div>
+            </div>
+            <div class="modal-footer">
+                <button type="button" class="btn btn-outline-secondary" id="testSelectorsBtn" style="display: none;">
+                    <i class="bi bi-gear"></i> Test Selectors
+                </button>
+                <button type="button" class="btn btn-secondary" data-bs-dismiss="modal">Cancel</button>
+                <button type="button" class="btn btn-primary" id="addCompanyBtn">
+                    <i class="bi bi-plus"></i> Add Company
+                </button>
+            </div>
+        </div>
+    </div>
+</div>
+
+<!-- Test Results Modal -->
+<div class="modal fade" id="testResultsModal" tabindex="-1">
+    <div class="modal-dialog modal-lg">
+        <div class="modal-content">
+            <div class="modal-header">
+                <h5 class="modal-title"><i class="bi bi-gear"></i> Selector Test Results</h5>
+                <button type="button" class="btn-close" data-bs-dismiss="modal"></button>
+            </div>
+            <div class="modal-body">
+                <div id="testResults"></div>
+            </div>
+            <div class="modal-footer">
+                <button type="button" class="btn btn-secondary" data-bs-dismiss="modal">Close</button>
+            </div>
+        </div>
+    </div>
+</div>
+
+<script>
+// Initialize tooltips
+const tooltipTriggerList = [].slice.call(document.querySelectorAll('[data-bs-toggle="tooltip"]'));
+tooltipTriggerList.map(function (tooltipTriggerEl) {
+    return new bootstrap.Tooltip(tooltipTriggerEl);
+});
+
+// Show/hide test selectors button based on active tab
+document.addEventListener('shown.bs.tab', function (event) {
+    const testBtn = document.getElementById('testSelectorsBtn');
+    if (event.target.getAttribute('data-bs-target') === '#custom-company') {
+        testBtn.style.display = 'inline-block';
+    } else {
+        testBtn.style.display = 'none';
+    }
+});
+
+// Add company functionality
+document.getElementById('addCompanyBtn').addEventListener('click', function() {
+    const activeTab = document.querySelector('#addCompanyTabs .nav-link.active').getAttribute('data-bs-target');
+    
+    if (activeTab === '#popular-companies') {
+        addPopularCompany();
+    } else {
+        addCustomCompany();
+    }
+});
+
+function addPopularCompany() {
+    const form = document.getElementById('popularCompanyForm');
+    const formData = new FormData(form);
+    const companyKey = formData.get('company_key');
+    
+    if (!companyKey) {
+        showAlert('Please select a company', 'warning');
+        return;
+    }
+    
+    fetch('/api/companies', {
+        method: 'POST',
+        headers: {
+            'Content-Type': 'application/json',
+        },
+        body: JSON.stringify({
+            type: 'popular',
+            company_key: companyKey
+        })
+    })
+    .then(response => response.json())
+    .then(data => {
+        if (data.success) {
+            showAlert(data.message, 'success');
+            setTimeout(() => location.reload(), 1000);
+        } else {
+            showAlert(data.error, 'error');
+        }
+    })
+    .catch(error => {
+        showAlert('Failed to add company', 'error');
+    });
+}
+
+function addCustomCompany() {
+    const form = document.getElementById('customCompanyForm');
+    const formData = new FormData(form);
+    
+    // Check if we're in edit mode
+    const editId = form.getAttribute('data-edit-id');
+    const isEdit = editId !== null && editId !== '';
+    
+    const data = {
+        type: 'custom',
+        company_name: formData.get('company_name'),
+        industry: formData.get('industry'),
+        company_url: formData.get('company_url'),
+        base_url: formData.get('base_url'),
+        job_container: formData.get('job_container'),
+        title: formData.get('title'),
+        location: formData.get('location'),
+        link: formData.get('link'),
+        salary: formData.get('salary')
+    };
+    
+    const url = isEdit ? `/api/companies/${editId}` : '/api/companies';
+    const method = isEdit ? 'PUT' : 'POST';
+    
+    fetch(url, {
+        method: method,
+        headers: {
+            'Content-Type': 'application/json',
+        },
+        body: JSON.stringify(data)
+    })
+    .then(response => response.json())
+    .then(data => {
+        if (data.success) {
+            showAlert(data.message, 'success');
+            setTimeout(() => location.reload(), 1000);
+        } else {
+            showAlert(data.error, 'error');
+        }
+    })
+    .catch(error => {
+        showAlert(`Failed to ${isEdit ? 'update' : 'add'} company`, 'error');
+    });
+}
+
+// Test selectors functionality
+document.getElementById('testSelectorsBtn').addEventListener('click', function() {
+    const form = document.getElementById('customCompanyForm');
+    const formData = new FormData(form);
+    
+    const url = formData.get('company_url');
+    const selectors = {
+        job_container: formData.get('job_container'),
+        title: formData.get('title'),
+        location: formData.get('location'),
+        link: formData.get('link'),
+        salary: formData.get('salary')
+    };
+    
+    if (!url || !selectors.job_container || !selectors.title) {
+        showAlert('URL, Job Container, and Title selectors are required', 'warning');
+        return;
+    }
+    
+    testSelectorsAPI(url, selectors);
+});
+
+function testSelectors(companyId, url, selectors) {
+    testSelectorsAPI(url, selectors);
+}
+
+function testSelectorsAPI(url, selectors) {
+    const testBtn = document.getElementById('testSelectorsBtn');
+    const originalText = testBtn.innerHTML;
+    testBtn.innerHTML = '<i class="bi bi-hourglass-split"></i> Testing...';
+    testBtn.disabled = true;
+    
+    fetch('/api/companies/test-selectors', {
+        method: 'POST',
+        headers: {
+            'Content-Type': 'application/json',
+        },
+        body: JSON.stringify({
+            url: url,
+            selectors: selectors
+        })
+    })
+    .then(response => response.json())
+    .then(data => {
+        testBtn.innerHTML = originalText;
+        testBtn.disabled = false;
+        
+        displayTestResults(data);
+        const modal = new bootstrap.Modal(document.getElementById('testResultsModal'));
+        modal.show();
+    })
+    .catch(error => {
+        testBtn.innerHTML = originalText;
+        testBtn.disabled = false;
+        showAlert('Failed to test selectors', 'error');
+    });
+}
+
+function displayTestResults(data) {
+    const container = document.getElementById('testResults');
+    
+    if (data.success) {
+        let html = '<div class="alert alert-success"><i class="bi bi-check-circle"></i> Selector test completed</div>';
+        
+        for (const [selector, result] of Object.entries(data.results)) {
+            const status = result.found > 0 ? 'success' : 'danger';
+            const icon = result.found > 0 ? 'check-circle' : 'x-circle';
+            
+            html += `
+                <div class="card mb-2">
+                    <div class="card-header d-flex justify-content-between align-items-center">
+                        <strong>${selector}</strong>
+                        <span class="badge bg-${status}">
+                            <i class="bi bi-${icon}"></i> ${result.found} elements
+                        </span>
+                    </div>
+                    <div class="card-body">
+                        ${result.error ? 
+                            `<div class="text-danger"><i class="bi bi-exclamation-triangle"></i> ${result.error}</div>` :
+                            `<div class="text-muted">${result.sample_text}</div>`
+                        }
+                    </div>
+                </div>
+            `;
+        }
+        
+        container.innerHTML = html;
+    } else {
+        container.innerHTML = `
+            <div class="alert alert-danger">
+                <i class="bi bi-exclamation-triangle"></i> ${data.error}
+            </div>
+        `;
+    }
+}
+
+// Toggle company status
+function toggleCompany(companyId) {
+    fetch(`/api/companies/${companyId}/toggle`, {
+        method: 'POST',
+        headers: {
+            'Content-Type': 'application/json',
+        }
+    })
+    .then(response => response.json())
+    .then(data => {
+        if (data.success) {
+            showAlert(data.message, 'success');
+            setTimeout(() => location.reload(), 1000);
+        } else {
+            showAlert(data.error, 'error');
+        }
+    })
+    .catch(error => {
+        showAlert('Failed to update company status', 'error');
+    });
+}
+
+// Delete company
+function deleteCompany(companyId, companyName) {
+    if (!confirm(`Are you sure you want to delete ${companyName}? This action cannot be undone.`)) {
+        return;
+    }
+    
+    fetch(`/api/companies/${companyId}`, {
+        method: 'DELETE',
+        headers: {
+            'Content-Type': 'application/json',
+        }
+    })
+    .then(response => response.json())
+    .then(data => {
+        if (data.success) {
+            showAlert(data.message, 'success');
+            setTimeout(() => location.reload(), 1000);
+        } else {
+            showAlert(data.error, 'error');
+        }
+    })
+    .catch(error => {
+        showAlert('Failed to delete company', 'error');
+    });
+}
+
+// Edit company functionality
+function editCompany(companyId, name, industry, url, baseUrl, selectors) {
+    // Switch to custom tab and populate form
+    const customTab = document.querySelector('button[data-bs-target="#custom-company"]');
+    customTab.click();
+    
+    // Wait for tab to show, then populate form
+    setTimeout(() => {
+        const form = document.getElementById('customCompanyForm');
+        
+        // Populate basic fields
+        form.querySelector('input[name="company_name"]').value = name || '';
+        form.querySelector('input[name="industry"]').value = industry || '';
+        form.querySelector('input[name="company_url"]').value = url || '';
+        form.querySelector('input[name="base_url"]').value = baseUrl || '';
+        
+        // Populate selector fields if available
+        if (selectors) {
+            form.querySelector('input[name="job_container"]').value = selectors.job_container || '';
+            form.querySelector('input[name="title"]').value = selectors.title || '';
+            form.querySelector('input[name="location"]').value = selectors.location || '';
+            form.querySelector('input[name="link"]').value = selectors.link || '';
+            form.querySelector('input[name="salary"]').value = selectors.salary || '';
+        }
+        
+        // Set edit mode
+        form.setAttribute('data-edit-id', companyId);
+        
+        // Change modal title and button text
+        document.querySelector('#addCompanyModal .modal-title').innerHTML = '<i class="bi bi-pencil"></i> Edit Company';
+        document.querySelector('#addCompanyBtn').innerHTML = '<i class="bi bi-save"></i> Update Company';
+        
+        // Show the modal
+        const modal = new bootstrap.Modal(document.getElementById('addCompanyModal'));
+        modal.show();
+        
+        // Reset modal when closed
+        document.getElementById('addCompanyModal').addEventListener('hidden.bs.modal', function () {
+            resetModal();
+        }, { once: true });
+    }, 100);
+}
+
+function resetModal() {
+    const form = document.getElementById('customCompanyForm');
+    form.removeAttribute('data-edit-id');
+    form.reset();
+    
+    // Reset modal title and button
+    document.querySelector('#addCompanyModal .modal-title').innerHTML = '<i class="bi bi-plus-circle"></i> Add Company';
+    document.querySelector('#addCompanyBtn').innerHTML = '<i class="bi bi-plus"></i> Add Company';
+    
+    // Switch back to popular tab
+    document.querySelector('button[data-bs-target="#popular-companies"]').click();
+}
+
+// Show alert messages
+function showAlert(message, type) {
+    const alertType = type === 'error' ? 'danger' : type;
+    const alert = `
+        <div class="alert alert-${alertType} alert-dismissible fade show" role="alert">
+            ${message}
+            <button type="button" class="btn-close" data-bs-dismiss="alert"></button>
+        </div>
+    `;
+    
+    const container = document.querySelector('.container .alert') ? 
+        document.querySelector('.container .alert').parentNode : 
+        document.querySelector('.container');
+    
+    container.insertAdjacentHTML('afterbegin', alert);
+    
+    // Auto-dismiss after 5 seconds
+    setTimeout(() => {
+        const alertEl = container.querySelector('.alert');
+        if (alertEl) {
+            const bsAlert = new bootstrap.Alert(alertEl);
+            bsAlert.close();
+        }
+    }, 5000);
+}
+</script>
+{% endblock %}
