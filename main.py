@@ -195,32 +195,86 @@ if is_production():
     signal.signal(signal.SIGTERM, signal_handler)
     signal.signal(signal.SIGINT, signal_handler)
 
-# Rate limiting for API endpoints
-rate_limit_storage = defaultdict(list)
-RATE_LIMIT_REQUESTS = 100  # requests per minute (increased for testing)
+# Rate limiting - Distributed SQLite-based for multi-worker environments
+import threading
+
+RATE_LIMIT_REQUESTS = 100  # requests per minute
 RATE_LIMIT_WINDOW = 60  # seconds
 
+class SQLiteRateLimiter:
+    """Thread-safe, distributed rate limiter using SQLite for multi-worker environments."""
+    
+    def __init__(self, db_path='rate_limits.db'):
+        self.db_path = db_path
+        self.lock = threading.Lock()
+        self.init_db()
+    
+    def init_db(self):
+        """Initialize rate limiting database table."""
+        import sqlite3
+        with sqlite3.connect(self.db_path) as conn:
+            conn.execute('''
+                CREATE TABLE IF NOT EXISTS rate_limits (
+                    client_key TEXT PRIMARY KEY,
+                    request_count INTEGER NOT NULL DEFAULT 0,
+                    window_start INTEGER NOT NULL,
+                    last_cleanup INTEGER NOT NULL DEFAULT 0
+                )
+            ''')
+            # Index for performance
+            conn.execute('CREATE INDEX IF NOT EXISTS idx_rate_limits_window ON rate_limits(window_start)')
+            conn.execute('CREATE INDEX IF NOT EXISTS idx_rate_limits_cleanup ON rate_limits(last_cleanup)')
+    
+    def is_allowed(self, client_key, limit=RATE_LIMIT_REQUESTS, window_seconds=RATE_LIMIT_WINDOW):
+        """Check if client is allowed to make request. Returns True if allowed, False if rate limited."""
+        import sqlite3
+        current_time = int(time.time())
+        window_start = current_time - (current_time % window_seconds)
+        
+        with self.lock:
+            with sqlite3.connect(self.db_path, timeout=10.0) as conn:
+                cursor = conn.cursor()
+                
+                # Cleanup old entries periodically (every 5 minutes)
+                cleanup_threshold = current_time - 300
+                cursor.execute('DELETE FROM rate_limits WHERE window_start < ?', (cleanup_threshold,))
+                
+                # Atomic upsert operation for current client
+                cursor.execute('''
+                    INSERT INTO rate_limits (client_key, request_count, window_start, last_cleanup)
+                    VALUES (?, 1, ?, ?)
+                    ON CONFLICT(client_key) DO UPDATE SET
+                        request_count = CASE 
+                            WHEN window_start = excluded.window_start THEN request_count + 1
+                            ELSE 1
+                        END,
+                        window_start = excluded.window_start,
+                        last_cleanup = excluded.last_cleanup
+                ''', (client_key, window_start, current_time))
+                
+                # Get current count for this client in this window
+                cursor.execute('''
+                    SELECT request_count FROM rate_limits 
+                    WHERE client_key = ? AND window_start = ?
+                ''', (client_key, window_start))
+                
+                result = cursor.fetchone()
+                count = result[0] if result else 0
+                
+                return count <= limit
+
+# Initialize global rate limiter
+rate_limiter = SQLiteRateLimiter()
+
 def rate_limit_check():
-    """Check if current request exceeds rate limits."""
+    """Check if current request exceeds rate limits using distributed SQLite storage."""
     if not is_production():
         return True  # No rate limiting in development
     
     client_ip = request.environ.get('HTTP_X_FORWARDED_FOR', request.remote_addr)
-    current_time = time.time()
     
-    # Clean old entries
-    rate_limit_storage[client_ip] = [
-        req_time for req_time in rate_limit_storage[client_ip]
-        if current_time - req_time < RATE_LIMIT_WINDOW
-    ]
-    
-    # Check if rate limit exceeded
-    if len(rate_limit_storage[client_ip]) >= RATE_LIMIT_REQUESTS:
-        return False
-    
-    # Add current request
-    rate_limit_storage[client_ip].append(current_time)
-    return True
+    # Use distributed rate limiter that works across multiple workers
+    return rate_limiter.is_allowed(client_ip, RATE_LIMIT_REQUESTS, RATE_LIMIT_WINDOW)
 
 # Rate limiting enforcement
 @app.before_request
@@ -2530,87 +2584,88 @@ def hourly_check_all_users():
     logger.info("🕐 Starting hourly job check for all users")
     
     try:
-        users = get_all_active_users()
-        logger.info(f"Found {len(users)} active users to check")
-        
-        total_new_jobs = 0
-        emails_sent = 0
-        
-        for user in users:
-            user_id = user['id']
-            username = user['username']
-            user_email = user['email']
+        with app.app_context():
+            users = get_all_active_users()
+            logger.info(f"Found {len(users)} active users to check")
             
-            logger.info(f"Checking jobs for user: {username} ({user_email})")
+            total_new_jobs = 0
+            emails_sent = 0
             
-            try:
-                companies = get_user_active_companies(user_id)
-                logger.info(f"User {username} has {len(companies)} companies to monitor")
+            for user in users:
+                user_id = user['id']
+                username = user['username']
+                user_email = user['email']
                 
-                user_new_jobs = []
+                logger.info(f"Checking jobs for user: {username} ({user_email})")
                 
-                for company in companies:
-                    try:
-                        logger.info(f"Scraping {company['name']} for user {username}")
-                        
-                        # Get jobs before scraping to detect new ones
-                        existing_jobs = get_existing_job_links(user_id, company['id'])
-                        
-                        # Scrape for new jobs
-                        scraped_jobs = scrape_company_jobs(company['url'], company['base_url'], company['selectors'])
-                        logger.info(f"Found {len(scraped_jobs)} jobs from {company['name']}")
-                        
-                        # Filter and save only new jobs
-                        new_jobs = []
-                        for job in scraped_jobs:
-                            # Create unique identifier for job
-                            job_key = f"{company['name']}|{job.get('title', '')}|{job.get('link', '')}"
+                try:
+                    companies = get_user_active_companies(user_id)
+                    logger.info(f"User {username} has {len(companies)} companies to monitor")
+                    
+                    user_new_jobs = []
+                    
+                    for company in companies:
+                        try:
+                            logger.info(f"Scraping {company['name']} for user {username}")
                             
-                            if job_key not in existing_jobs and job.get('title') and job.get('link'):
-                                # Save job to database
-                                job_id = save_job(user_id, company['id'], job, company['name'])
-                                if job_id:
-                                    job['id'] = job_id
-                                    job['company'] = company['name']
-                                    new_jobs.append(job)
-                        
-                        if new_jobs:
-                            logger.info(f"Found {len(new_jobs)} NEW jobs from {company['name']} for user {username}")
-                            user_new_jobs.extend(new_jobs)
-                        
-                        # Rate limiting: 1.5 second delay between companies
-                        time.sleep(1.5)
-                        
-                    except Exception as e:
-                        logger.error(f"Error scraping {company['name']} for user {username}: {e}")
-                        continue
-                
-                # Send instant alert if new jobs found
-                if user_new_jobs:
-                    total_new_jobs += len(user_new_jobs)
-                    logger.info(f"Sending instant alert to {username} with {len(user_new_jobs)} new jobs")
+                            # Get jobs before scraping to detect new ones
+                            existing_jobs = get_existing_job_links(user_id, company['id'])
+                            
+                            # Scrape for new jobs
+                            scraped_jobs = scrape_company_jobs(company['url'], company['base_url'], company['selectors'])
+                            logger.info(f"Found {len(scraped_jobs)} jobs from {company['name']}")
+                            
+                            # Filter and save only new jobs
+                            new_jobs = []
+                            for job in scraped_jobs:
+                                # Create unique identifier for job
+                                job_key = f"{company['name']}|{job.get('title', '')}|{job.get('link', '')}"
+                                
+                                if job_key not in existing_jobs and job.get('title') and job.get('link'):
+                                    # Save job to database
+                                    job_id = save_job(user_id, company['id'], job, company['name'])
+                                    if job_id:
+                                        job['id'] = job_id
+                                        job['company'] = company['name']
+                                        new_jobs.append(job)
+                            
+                            if new_jobs:
+                                logger.info(f"Found {len(new_jobs)} NEW jobs from {company['name']} for user {username}")
+                                user_new_jobs.extend(new_jobs)
+                            
+                            # Rate limiting: 1.5 second delay between companies
+                            time.sleep(1.5)
+                            
+                        except Exception as e:
+                            logger.error(f"Error scraping {company['name']} for user {username}: {e}")
+                            continue
                     
-                    try:
-                        success = send_instant_alert(user_email, user_new_jobs, username)
-                        if success:
-                            emails_sent += 1
-                            # Mark jobs as notified
-                            job_ids = [job.get('id') for job in user_new_jobs if job.get('id')]
-                            if job_ids:
-                                mark_jobs_as_notified(user_id, job_ids)
-                            logger.info(f"✅ Instant alert sent successfully to {username}")
-                        else:
-                            logger.error(f"❌ Failed to send instant alert to {username}")
-                    except Exception as e:
-                        logger.error(f"Error sending instant alert to {username}: {e}")
-                else:
-                    logger.info(f"No new jobs found for user {username}")
-                    
-            except Exception as e:
-                logger.error(f"Error processing user {username}: {e}")
-                continue
-        
-        logger.info(f"🏁 Hourly check completed: {total_new_jobs} new jobs found, {emails_sent} alerts sent")
+                    # Send instant alert if new jobs found
+                    if user_new_jobs:
+                        total_new_jobs += len(user_new_jobs)
+                        logger.info(f"Sending instant alert to {username} with {len(user_new_jobs)} new jobs")
+                        
+                        try:
+                            success = send_instant_alert(user_email, user_new_jobs, username)
+                            if success:
+                                emails_sent += 1
+                                # Mark jobs as notified
+                                job_ids = [job.get('id') for job in user_new_jobs if job.get('id')]
+                                if job_ids:
+                                    mark_jobs_as_notified(user_id, job_ids)
+                                logger.info(f"✅ Instant alert sent successfully to {username}")
+                            else:
+                                logger.error(f"❌ Failed to send instant alert to {username}")
+                        except Exception as e:
+                            logger.error(f"Error sending instant alert to {username}: {e}")
+                    else:
+                        logger.info(f"No new jobs found for user {username}")
+                        
+                except Exception as e:
+                    logger.error(f"Error processing user {username}: {e}")
+                    continue
+            
+            logger.info(f"🏁 Hourly check completed: {total_new_jobs} new jobs found, {emails_sent} alerts sent")
         
     except Exception as e:
         logger.error(f"Critical error in hourly check: {e}")
@@ -2620,40 +2675,41 @@ def send_daily_summaries_all_users():
     logger.info("📊 Starting daily summary email send for all users")
     
     try:
-        users = get_all_active_users()
-        logger.info(f"Found {len(users)} active users for daily summaries")
-        
-        emails_sent = 0
-        
-        for user in users:
-            user_id = user['id']
-            username = user['username']
-            user_email = user['email']
+        with app.app_context():
+            users = get_all_active_users()
+            logger.info(f"Found {len(users)} active users for daily summaries")
             
-            try:
-                logger.info(f"Preparing daily summary for user: {username} ({user_email})")
+            emails_sent = 0
+            
+            for user in users:
+                user_id = user['id']
+                username = user['username']
+                user_email = user['email']
                 
-                # Get jobs from last 14 days grouped by age
-                jobs_by_age = get_user_jobs(user_id, days=14)
-                total_jobs = sum(len(jobs) for jobs in jobs_by_age.values())
-                
-                if total_jobs > 0:
-                    logger.info(f"Sending daily summary to {username} with {total_jobs} total jobs")
+                try:
+                    logger.info(f"Preparing daily summary for user: {username} ({user_email})")
                     
-                    success = send_daily_summary(user_email, jobs_by_age, username)
-                    if success:
-                        emails_sent += 1
-                        logger.info(f"✅ Daily summary sent successfully to {username}")
+                    # Get jobs from last 14 days grouped by age
+                    jobs_by_age = get_user_jobs(user_id, days=14)
+                    total_jobs = sum(len(jobs) for jobs in jobs_by_age.values())
+                    
+                    if total_jobs > 0:
+                        logger.info(f"Sending daily summary to {username} with {total_jobs} total jobs")
+                        
+                        success = send_daily_summary(user_email, jobs_by_age, username)
+                        if success:
+                            emails_sent += 1
+                            logger.info(f"✅ Daily summary sent successfully to {username}")
+                        else:
+                            logger.error(f"❌ Failed to send daily summary to {username}")
                     else:
-                        logger.error(f"❌ Failed to send daily summary to {username}")
-                else:
-                    logger.info(f"No jobs found for user {username} in the last 14 days - skipping summary")
-                    
-            except Exception as e:
-                logger.error(f"Error sending daily summary to {username}: {e}")
-                continue
-        
-        logger.info(f"🏁 Daily summary completed: {emails_sent} summaries sent")
+                        logger.info(f"No jobs found for user {username} in the last 14 days - skipping summary")
+                        
+                except Exception as e:
+                    logger.error(f"Error sending daily summary to {username}: {e}")
+                    continue
+            
+            logger.info(f"🏁 Daily summary completed: {emails_sent} summaries sent")
         
     except Exception as e:
         logger.error(f"Critical error in daily summary send: {e}")
