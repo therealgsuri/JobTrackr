@@ -1,12 +1,28 @@
+# Core Flask Framework
 Flask==3.0.0
 Werkzeug==3.0.1
+
+# Production WSGI Server
 gunicorn==21.2.0
-trafilatura
-requests
-lxml
-cssselect
-beautifulsoup4
-email-validator
+
+# Web Scraping & Data Processing
+trafilatura==1.6.3
+requests==2.31.0
+lxml==4.9.4
+cssselect==1.2.0
+beautifulsoup4==4.12.2
+
+# Email & Validation
+email-validator==2.1.0
+
+# Scheduling & Background Tasks
 APScheduler==3.11.0
-pytz
-Flask-WTF
+pytz==2023.3
+
+# Security & Forms
+Flask-WTF==1.2.1
+
+# Additional Dependencies
+chardet==5.2.0
+urllib3==2.0.7
+certifi==2023.11.17

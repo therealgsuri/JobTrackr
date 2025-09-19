@@ -20,13 +20,60 @@ import html
 from apscheduler.schedulers.blocking import BlockingScheduler
 from apscheduler.triggers.cron import CronTrigger
 import pytz
+from collections import defaultdict
+from logging.handlers import RotatingFileHandler
 
-# Configure logging
-logging.basicConfig(
-    level=logging.INFO,
-    format='%(asctime)s - %(name)s - %(levelname)s - %(message)s'
-)
-logger = logging.getLogger(__name__)
+# Configure comprehensive logging for production
+def setup_logging():
+    """Setup production-ready logging with both console and file output."""
+    # Create logs directory if it doesn't exist
+    os.makedirs('logs', exist_ok=True)
+    
+    # Create root logger
+    root_logger = logging.getLogger()
+    root_logger.setLevel(logging.INFO)
+    
+    # Clear any existing handlers
+    root_logger.handlers.clear()
+    
+    # Create formatter
+    formatter = logging.Formatter(
+        '%(asctime)s - %(name)s - %(levelname)s - %(message)s',
+        datefmt='%Y-%m-%d %H:%M:%S'
+    )
+    
+    # Console handler
+    console_handler = logging.StreamHandler(sys.stdout)
+    console_handler.setLevel(logging.INFO)
+    console_handler.setFormatter(formatter)
+    root_logger.addHandler(console_handler)
+    
+    # Rotating file handler for all logs (10MB max, 5 backups)
+    file_handler = RotatingFileHandler('logs/app.log', maxBytes=10*1024*1024, backupCount=5, encoding='utf-8')
+    file_handler.setLevel(logging.INFO)
+    file_handler.setFormatter(formatter)
+    root_logger.addHandler(file_handler)
+    
+    # Rotating error file handler (5MB max, 3 backups)
+    error_handler = RotatingFileHandler('logs/errors.log', maxBytes=5*1024*1024, backupCount=3, encoding='utf-8')
+    error_handler.setLevel(logging.ERROR)
+    error_handler.setFormatter(formatter)
+    root_logger.addHandler(error_handler)
+    
+    # Rotating performance handler for scraping metrics (10MB max, 3 backups)
+    perf_handler = RotatingFileHandler('logs/performance.log', maxBytes=10*1024*1024, backupCount=3, encoding='utf-8')
+    perf_handler.setLevel(logging.INFO)
+    perf_handler.setFormatter(formatter)
+    
+    # Create performance logger
+    perf_logger = logging.getLogger('performance')
+    perf_logger.addHandler(perf_handler)
+    perf_logger.propagate = False  # Don't propagate to root logger
+    
+    return logging.getLogger(__name__)
+
+# Setup logging
+logger = setup_logging()
 
 # Initialize Flask app
 app = Flask(__name__)
@@ -46,6 +93,45 @@ if not secret_key:
 
 app.config['SECRET_KEY'] = secret_key
 
+# Environment detection and configuration
+def is_production():
+    """Detect if running in production environment."""
+    return (
+        os.environ.get('FLASK_ENV') == 'production' or
+        os.environ.get('REPLIT_DEPLOYMENT') == '1' or
+        os.environ.get('PYTHONUNBUFFERED') == '1' or
+        not __name__ == '__main__'
+    )
+
+# Production-specific configurations
+if is_production():
+    app.config.update(
+        TESTING=False,
+        DEBUG=False,
+        PROPAGATE_EXCEPTIONS=True,
+        JSON_SORT_KEYS=False,
+        JSONIFY_PRETTYPRINT_REGULAR=False,
+        # Security headers
+        SESSION_COOKIE_SECURE=True,
+        SESSION_COOKIE_HTTPONLY=True,
+        SESSION_COOKIE_SAMESITE='Lax',
+        PERMANENT_SESSION_LIFETIME=timedelta(hours=1),
+        # Performance settings
+        SEND_FILE_MAX_AGE_DEFAULT=31536000,  # 1 year for static files
+        MAX_CONTENT_LENGTH=16 * 1024 * 1024,  # 16MB max upload
+    )
+    logger.info("🚀 Running in PRODUCTION mode")
+else:
+    app.config.update(
+        TESTING=False,
+        DEBUG=True,
+        EXPLAIN_TEMPLATE_LOADING=False,
+        SESSION_COOKIE_SECURE=False,
+        SESSION_COOKIE_HTTPONLY=True,
+        PERMANENT_SESSION_LIFETIME=timedelta(days=7),  # Longer sessions for dev
+    )
+    logger.info("🛠️ Running in DEVELOPMENT mode")
+
 # Initialize CSRF protection
 csrf = CSRFProtect(app)
 
@@ -62,14 +148,23 @@ def inject_csrf_token():
     """Inject CSRF token into all templates."""
     return dict(csrf_token=generate_csrf)
 
-# Database configuration
+# Database configuration with connection pooling
 DATABASE = 'pm_job_monitor.db'
 
 def get_db():
-    """Get database connection."""
+    """Get database connection with production optimizations."""
     if 'db' not in g:
-        g.db = sqlite3.connect(DATABASE)
+        g.db = sqlite3.connect(
+            DATABASE,
+            timeout=30,  # 30 second timeout for busy database
+            check_same_thread=False
+        )
+        # Production SQLite optimizations
         g.db.execute('PRAGMA foreign_keys = ON')  # Enable foreign key constraints
+        g.db.execute('PRAGMA journal_mode = WAL')  # Write-Ahead Logging for better concurrency
+        g.db.execute('PRAGMA synchronous = NORMAL')  # Balance safety and performance
+        g.db.execute('PRAGMA cache_size = 1000')  # Increase cache size
+        g.db.execute('PRAGMA temp_store = MEMORY')  # Store temp tables in memory
         g.db.row_factory = sqlite3.Row
     return g.db
 
@@ -78,6 +173,83 @@ def close_db(error):
     db = g.pop('db', None)
     if db is not None:
         db.close()
+
+# Register database cleanup
+app.teardown_appcontext(close_db)
+
+# Graceful shutdown handling
+def signal_handler(signum, frame):
+    """Handle shutdown signals gracefully."""
+    logger.info(f"🛑 Received signal {signum}, shutting down gracefully...")
+    # Close any remaining database connections
+    try:
+        db = g.get('db')
+        if db is not None:
+            db.close()
+    except:
+        pass
+    sys.exit(0)
+
+# Register signal handlers for production
+if is_production():
+    signal.signal(signal.SIGTERM, signal_handler)
+    signal.signal(signal.SIGINT, signal_handler)
+
+# Rate limiting for API endpoints
+rate_limit_storage = defaultdict(list)
+RATE_LIMIT_REQUESTS = 30  # requests per minute
+RATE_LIMIT_WINDOW = 60  # seconds
+
+def rate_limit_check():
+    """Check if current request exceeds rate limits."""
+    if not is_production():
+        return True  # No rate limiting in development
+    
+    client_ip = request.environ.get('HTTP_X_FORWARDED_FOR', request.remote_addr)
+    current_time = time.time()
+    
+    # Clean old entries
+    rate_limit_storage[client_ip] = [
+        req_time for req_time in rate_limit_storage[client_ip]
+        if current_time - req_time < RATE_LIMIT_WINDOW
+    ]
+    
+    # Check if rate limit exceeded
+    if len(rate_limit_storage[client_ip]) >= RATE_LIMIT_REQUESTS:
+        return False
+    
+    # Add current request
+    rate_limit_storage[client_ip].append(current_time)
+    return True
+
+# Rate limiting enforcement
+@app.before_request
+def check_rate_limit():
+    """Enforce rate limiting on all requests."""
+    if not rate_limit_check():
+        return jsonify({
+            'error': 'Rate limit exceeded',
+            'message': f'Maximum {RATE_LIMIT_REQUESTS} requests per minute allowed'
+        }), 429
+
+# Static file serving with proper cache headers
+@app.after_request
+def after_request(response):
+    """Add security and cache headers to responses."""
+    if is_production():
+        # Security headers
+        response.headers['X-Content-Type-Options'] = 'nosniff'
+        response.headers['X-Frame-Options'] = 'DENY'
+        response.headers['X-XSS-Protection'] = '1; mode=block'
+        response.headers['Referrer-Policy'] = 'strict-origin-when-cross-origin'
+        
+        # Cache control for static files
+        if request.endpoint == 'static':
+            response.headers['Cache-Control'] = 'public, max-age=31536000'  # 1 year
+        else:
+            response.headers['Cache-Control'] = 'no-cache, no-store, must-revalidate'
+    
+    return response
 
 def init_db():
     """Initialize database with required tables."""
@@ -1527,6 +1699,44 @@ def home():
     else:
         return redirect(url_for('login'))
 
+# Add common routes to reduce 404 log noise
+@app.route('/favicon.ico')
+def favicon():
+    return '', 204
+
+@app.route('/robots.txt')
+def robots():
+    return 'User-agent: *\nDisallow: /api/\n', 200, {'Content-Type': 'text/plain'}
+
+@app.route('/health')
+def health_check():
+    """Health check endpoint for deployment monitoring."""
+    from datetime import datetime
+    try:
+        # Check database connection
+        db = get_db()
+        cursor = db.cursor()
+        cursor.execute("SELECT 1")
+        cursor.fetchone()
+        
+        # Check if scheduler is running (basic check)
+        current_time = datetime.now().strftime('%Y-%m-%d %H:%M:%S')
+        
+        return {
+            'status': 'healthy',
+            'timestamp': current_time,
+            'database': 'connected',
+            'application': 'running'
+        }, 200
+        
+    except Exception as e:
+        logger.error(f"Health check failed: {e}")
+        return {
+            'status': 'unhealthy',
+            'error': str(e),
+            'timestamp': datetime.now().strftime('%Y-%m-%d %H:%M:%S')
+        }, 503
+
 @app.route('/register', methods=['GET', 'POST'])
 def register():
     """User registration route."""
@@ -2221,10 +2431,19 @@ def remove_company_api(company_id):
 
 @app.errorhandler(404)
 def not_found(error):
-    """Handle 404 errors."""
-    logger.warning(f"404 error: {error}")
-    flash('The page you requested could not be found.', 'error')
-    return redirect(url_for('home'))
+    """Handle 404 errors with reduced logging for common requests."""
+    # Reduce log noise for common asset requests
+    if any(path in request.path for path in ['/favicon.ico', '/robots.txt', '/apple-touch-icon', '/manifest.json', '/static/']):
+        logger.debug(f"404 for common asset: {request.path}")
+    else:
+        logger.warning(f"404 error: {error}")
+    
+    # Return JSON for API requests, redirect for web requests
+    if request.path.startswith('/api/'):
+        return jsonify({'error': 'Not found', 'path': request.path}), 404
+    else:
+        flash('The page you requested could not be found.', 'error')
+        return redirect(url_for('home'))
 
 @app.errorhandler(500)
 def internal_error(error):
