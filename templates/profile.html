@@ -702,7 +702,7 @@ function resetModal() {
 // Helper function to get CSRF token  
 function getCSRFToken() {
     const tokenElement = document.querySelector('meta[name="csrf-token"]');
-    return tokenElement ? tokenElement.getAttribute('content') : csrf_token();
+    return tokenElement ? tokenElement.getAttribute('content') : '';
 }
 
 // Show alert messages
