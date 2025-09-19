@@ -2533,8 +2533,8 @@ def update_email_api():
         logger.error(f"Error updating email for user {session['user_id']}: {e}")
         return jsonify({'success': False, 'error': 'Failed to update email address'})
 
+@csrf.exempt
 @app.route('/api/companies/<int:company_id>/delete', methods=['POST'])
-
 def remove_company_api(company_id):
     """Remove/delete a company."""
     try:
