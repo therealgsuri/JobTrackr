@@ -1151,11 +1151,35 @@ POPULAR_COMPANIES = {
 # Company helper functions
 def get_user_companies(user_id):
     """Get all companies for a user."""
-    db = get_db()
-    return db.execute(
-        'SELECT * FROM user_companies WHERE user_id = ? ORDER BY created_at DESC',
-        (user_id,)
-    ).fetchall()
+    try:
+        import os
+        import psycopg2
+        from psycopg2.extras import RealDictCursor
+        
+        # Get PostgreSQL connection details from environment
+        database_url = os.getenv('DATABASE_URL')
+        if not database_url:
+            logger.error("DATABASE_URL not found in environment")
+            return []
+        
+        # Connect to PostgreSQL
+        conn = psycopg2.connect(database_url)
+        cur = conn.cursor(cursor_factory=RealDictCursor)
+        
+        # Execute query with PostgreSQL syntax
+        cur.execute(
+            'SELECT * FROM user_companies WHERE user_id = %s ORDER BY created_at DESC',
+            (user_id,)
+        )
+        result = cur.fetchall()
+        
+        cur.close()
+        conn.close()
+        
+        return result
+    except Exception as e:
+        logger.error(f"Error getting user companies: {e}")
+        return []
 
 def get_company_by_id(company_id, user_id):
     """Get company by ID for a specific user."""
