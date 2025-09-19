@@ -2,6 +2,38 @@
 
 {% block title %}Dashboard - PM Job Monitor{% endblock %}
 
+{% block extra_css %}
+<style>
+.dashboard-stat-card {
+    transition: transform 0.2s ease, box-shadow 0.2s ease;
+    cursor: pointer;
+}
+.dashboard-stat-card:hover {
+    transform: translateY(-2px);
+    box-shadow: 0 4px 15px rgba(0,0,0,0.1);
+}
+.job-card {
+    transition: transform 0.2s ease, box-shadow 0.2s ease;
+    border-left: 4px solid #28a745;
+}
+.job-card:hover {
+    transform: translateY(-1px);
+    box-shadow: 0 4px 12px rgba(0,0,0,0.1);
+}
+.job-meta .badge {
+    font-size: 0.75rem;
+}
+@media (max-width: 768px) {
+    .dashboard-stat-card .card-body {
+        padding: 1rem 0.75rem;
+    }
+    .job-card .card-body {
+        padding: 1rem;
+    }
+}
+</style>
+{% endblock %}
+
 {% block content %}
 <div class="row">
     <div class="col-12">
@@ -23,44 +55,56 @@
         </div>
 
         <!-- Quick Stats -->
-        <div class="row mb-4">
-            <div class="col-md-3">
-                <div class="card text-center">
-                    <div class="card-body">
-                        <i class="bi bi-building text-primary" style="font-size: 2rem;"></i>
-                        <h5 class="card-title mt-2">Companies</h5>
-                        <h3 class="text-primary">{{ stats.company_count }}</h3>
-                        <p class="card-text">Being monitored</p>
+        <div class="row mb-4 g-3">
+            <div class="col-6 col-md-3">
+                <div class="card text-center h-100 dashboard-stat-card" 
+                     data-bs-toggle="tooltip" 
+                     data-bs-placement="top" 
+                     title="Companies actively being monitored for new PM job postings">
+                    <div class="card-body py-3">
+                        <i class="bi bi-building text-primary" style="font-size: 1.8rem;"></i>
+                        <h6 class="card-title mt-2 mb-1">Companies</h6>
+                        <h3 class="text-primary mb-1">{{ stats.company_count }}</h3>
+                        <small class="text-muted">Being monitored</small>
                     </div>
                 </div>
             </div>
-            <div class="col-md-3">
-                <div class="card text-center">
-                    <div class="card-body">
-                        <i class="bi bi-search text-success" style="font-size: 2rem;"></i>
-                        <h5 class="card-title mt-2">Jobs Found</h5>
-                        <h3 class="text-success">{{ stats.total_jobs }}</h3>
-                        <p class="card-text">Opportunities discovered</p>
+            <div class="col-6 col-md-3">
+                <div class="card text-center h-100 dashboard-stat-card" 
+                     data-bs-toggle="tooltip" 
+                     data-bs-placement="top" 
+                     title="Total PM job opportunities discovered across all companies">
+                    <div class="card-body py-3">
+                        <i class="bi bi-search text-success" style="font-size: 1.8rem;"></i>
+                        <h6 class="card-title mt-2 mb-1">Jobs Found</h6>
+                        <h3 class="text-success mb-1">{{ stats.total_jobs }}</h3>
+                        <small class="text-muted">Opportunities discovered</small>
                     </div>
                 </div>
             </div>
-            <div class="col-md-3">
-                <div class="card text-center">
-                    <div class="card-body">
-                        <i class="bi bi-clock text-warning" style="font-size: 2rem;"></i>
-                        <h5 class="card-title mt-2">Next Check</h5>
-                        <h6 class="text-warning">{{ stats.next_check_time }}</h6>
-                        <p class="card-text">Automated monitoring</p>
+            <div class="col-6 col-md-3">
+                <div class="card text-center h-100 dashboard-stat-card" 
+                     data-bs-toggle="tooltip" 
+                     data-bs-placement="top" 
+                     title="Next automated job check happens every hour from 7am-10pm EST">
+                    <div class="card-body py-3">
+                        <i class="bi bi-clock text-warning" style="font-size: 1.8rem;"></i>
+                        <h6 class="card-title mt-2 mb-1">Next Check</h6>
+                        <h6 class="text-warning mb-1">{{ stats.next_check_time }}</h6>
+                        <small class="text-muted">Automated monitoring</small>
                     </div>
                 </div>
             </div>
-            <div class="col-md-3">
-                <div class="card text-center">
-                    <div class="card-body">
-                        <i class="bi bi-envelope text-info" style="font-size: 2rem;"></i>
-                        <h5 class="card-title mt-2">Alerts Sent To</h5>
-                        <h6 class="text-info">{{ stats.user_email or 'Email not set' }}</h6>
-                        <p class="card-text">Notification email</p>
+            <div class="col-6 col-md-3">
+                <div class="card text-center h-100 dashboard-stat-card" 
+                     data-bs-toggle="tooltip" 
+                     data-bs-placement="top" 
+                     title="Email address where instant alerts and daily summaries are sent">
+                    <div class="card-body py-3">
+                        <i class="bi bi-envelope text-info" style="font-size: 1.8rem;"></i>
+                        <h6 class="card-title mt-2 mb-1">Alerts Sent To</h6>
+                        <h6 class="text-info mb-1 text-truncate">{{ stats.user_email or 'Email not set' }}</h6>
+                        <small class="text-muted">Notification email</small>
                     </div>
                 </div>
             </div>
@@ -101,32 +145,45 @@
             <div class="card-body">
                 <div class="row">
                     {% for job in stats.recent_jobs %}
-                    <div class="col-md-6 mb-3">
-                        <div class="card h-100 border-left-success">
+                    <div class="col-12 col-lg-6 mb-3">
+                        <div class="card h-100 job-card shadow-sm">
                             <div class="card-body">
-                                <h6 class="card-title">
+                                <h6 class="card-title mb-2">
                                     {% if job.link %}
-                                        <a href="{{ job.link }}" target="_blank" class="text-decoration-none">
+                                        <a href="{{ job.link }}" target="_blank" class="text-decoration-none stretched-link" 
+                                           data-bs-toggle="tooltip" title="Click to view job posting">
                                             {{ job.title }}
                                         </a>
                                     {% else %}
                                         {{ job.title }}
                                     {% endif %}
                                 </h6>
-                                <p class="card-text">
-                                    <small class="text-muted">
-                                        <i class="bi bi-building"></i> {{ job.company }}<br>
-                                        <i class="bi bi-geo-alt"></i> {{ job.location }}<br>
+                                <div class="job-meta mb-3">
+                                    <div class="d-flex flex-wrap gap-2 mb-2">
+                                        <span class="badge bg-light text-dark">
+                                            <i class="bi bi-building"></i> {{ job.company }}
+                                        </span>
+                                        <span class="badge bg-light text-dark">
+                                            <i class="bi bi-geo-alt"></i> {{ job.location }}
+                                        </span>
                                         {% if job.salary %}
-                                            <i class="bi bi-currency-dollar"></i> {{ job.salary }}<br>
+                                        <span class="badge bg-success text-white">
+                                            <i class="bi bi-currency-dollar"></i> {{ job.salary }}
+                                        </span>
                                         {% endif %}
+                                    </div>
+                                    <small class="text-muted">
                                         <i class="bi bi-calendar"></i> Found: {{ job.date_found }}
                                     </small>
-                                </p>
+                                </div>
                                 {% if job.link %}
-                                <a href="{{ job.link }}" target="_blank" class="btn btn-sm btn-outline-primary">
-                                    <i class="bi bi-box-arrow-up-right"></i> Apply
-                                </a>
+                                <div class="position-relative">
+                                    <a href="{{ job.link }}" target="_blank" class="btn btn-sm btn-primary" 
+                                       style="position: relative; z-index: 10;"
+                                       data-bs-toggle="tooltip" title="Apply for this position">
+                                        <i class="bi bi-box-arrow-up-right"></i> Apply Now
+                                    </a>
+                                </div>
                                 {% endif %}
                             </div>
                         </div>
