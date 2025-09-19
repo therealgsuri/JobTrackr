@@ -2192,7 +2192,7 @@ def send_instant_alert_api():
         
         # SECURITY: Only send to authenticated user's email address
         user = get_user_by_id(session['user_id'])
-        if not user or not user.get('email'):
+        if not user or not user['email']:
             return jsonify({'success': False, 'error': 'User email not found'})
         
         recipient_email = user['email']
@@ -2231,7 +2231,7 @@ def send_daily_summary_api():
         
         # SECURITY: Only send to authenticated user's email address
         user = get_user_by_id(session['user_id'])
-        if not user or not user.get('email'):
+        if not user or not user['email']:
             return jsonify({'success': False, 'error': 'User email not found'})
         
         recipient_email = user['email']
@@ -2271,7 +2271,7 @@ def test_email_api():
         
         # SECURITY: Only send to authenticated user's email address
         user = get_user_by_id(session['user_id'])
-        if not user or not user.get('email'):
+        if not user or not user['email']:
             return jsonify({'success': False, 'error': 'User email not found'})
         
         recipient_email = user['email']
@@ -2879,7 +2879,7 @@ def get_dashboard_stats(user_id):
         
         # Get user email
         user = get_user_by_id(user_id)
-        user_email = user.get('email', '') if user else ''
+        user_email = user['email'] if user else ''
         
         return {
             'company_count': company_count,
