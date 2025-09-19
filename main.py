@@ -197,7 +197,7 @@ if is_production():
 
 # Rate limiting for API endpoints
 rate_limit_storage = defaultdict(list)
-RATE_LIMIT_REQUESTS = 30  # requests per minute
+RATE_LIMIT_REQUESTS = 100  # requests per minute (increased for testing)
 RATE_LIMIT_WINDOW = 60  # seconds
 
 def rate_limit_check():
@@ -225,7 +225,12 @@ def rate_limit_check():
 # Rate limiting enforcement
 @app.before_request
 def check_rate_limit():
-    """Enforce rate limiting on all requests."""
+    """Enforce rate limiting on requests except monitoring endpoints."""
+    # Exclude monitoring and health endpoints from rate limiting
+    excluded_paths = ['/health', '/favicon.ico', '/robots.txt']
+    if any(request.path.startswith(path) for path in excluded_paths):
+        return None
+    
     if not rate_limit_check():
         return jsonify({
             'error': 'Rate limit exceeded',
@@ -2431,19 +2436,24 @@ def remove_company_api(company_id):
 
 @app.errorhandler(404)
 def not_found(error):
-    """Handle 404 errors with reduced logging for common requests."""
-    # Reduce log noise for common asset requests
-    if any(path in request.path for path in ['/favicon.ico', '/robots.txt', '/apple-touch-icon', '/manifest.json', '/static/']):
-        logger.debug(f"404 for common asset: {request.path}")
-    else:
-        logger.warning(f"404 error: {error}")
+    """Handle 404 errors with minimal logging to reduce noise."""
+    # Completely suppress logging for common asset requests and monitoring
+    common_paths = ['/favicon.ico', '/robots.txt', '/apple-touch-icon', '/manifest.json', '/static/', '/_health', '/status']
     
-    # Return JSON for API requests, redirect for web requests
-    if request.path.startswith('/api/'):
-        return jsonify({'error': 'Not found', 'path': request.path}), 404
+    if any(path in request.path for path in common_paths):
+        # Don't log common asset requests at all
+        pass
+    elif request.path.startswith('/api/'):
+        logger.info(f"API 404: {request.path}")
     else:
-        flash('The page you requested could not be found.', 'error')
-        return redirect(url_for('home'))
+        logger.info(f"Page not found: {request.path}")
+    
+    # Return minimal JSON for API requests, redirect for web requests
+    if request.path.startswith('/api/'):
+        return jsonify({'error': 'Not found'}), 404
+    else:
+        # Don't flash messages for 404s, just redirect
+        return redirect(url_for('login'))
 
 @app.errorhandler(500)
 def internal_error(error):
