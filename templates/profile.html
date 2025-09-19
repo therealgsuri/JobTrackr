@@ -427,7 +427,13 @@ function addPopularCompany() {
     .then(data => {
         if (data.success) {
             showAlert(data.message, 'success');
-            setTimeout(() => location.reload(), 1000);
+            // Close modal immediately
+            const modal = bootstrap.Modal.getInstance(document.getElementById('addCompanyModal'));
+            if (modal) {
+                modal.hide();
+            }
+            // Refresh page after short delay to show updated companies list
+            setTimeout(() => location.reload(), 500);
         } else {
             showAlert(data.error, 'error');
         }
@@ -473,7 +479,13 @@ function addCustomCompany() {
     .then(data => {
         if (data.success) {
             showAlert(data.message, 'success');
-            setTimeout(() => location.reload(), 1000);
+            // Close modal immediately
+            const modal = bootstrap.Modal.getInstance(document.getElementById('addCompanyModal'));
+            if (modal) {
+                modal.hide();
+            }
+            // Refresh page after short delay to show updated companies list
+            setTimeout(() => location.reload(), 500);
         } else {
             showAlert(data.error, 'error');
         }
