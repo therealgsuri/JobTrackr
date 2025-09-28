@@ -11,12 +11,13 @@
     transform: translateY(-2px);
     box-shadow: 0 4px 15px rgba(0,0,0,0.1);
 }
-/* Fix dropdown z-index issue */
+/* Fix dropdown z-index issue - browser-compatible solution */
 .company-card .dropdown-menu {
-    z-index: 1050 !important;
+    z-index: 1060 !important;
 }
-.company-card .dropdown.show {
-    z-index: 1050 !important;
+.company-card.dropdown-active {
+    z-index: 1060 !important;
+    position: relative;
 }
 .btn-loading {
     position: relative;
@@ -387,6 +388,22 @@
 
 <script>
 // Tooltips are initialized globally in base.html
+
+// Fix dropdown z-index issues across all browsers
+document.addEventListener('DOMContentLoaded', function() {
+    // Handle dropdown show/hide events to fix z-index layering
+    document.querySelectorAll('.company-card .dropdown').forEach(function(dropdown) {
+        const companyCard = dropdown.closest('.company-card');
+        
+        dropdown.addEventListener('show.bs.dropdown', function() {
+            companyCard.classList.add('dropdown-active');
+        });
+        
+        dropdown.addEventListener('hide.bs.dropdown', function() {
+            companyCard.classList.remove('dropdown-active');
+        });
+    });
+});
 
 // Show/hide test selectors button based on active tab
 document.addEventListener('shown.bs.tab', function (event) {
