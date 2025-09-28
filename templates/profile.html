@@ -597,6 +597,7 @@ function displayTestResults(data) {
 function toggleCompany(companyId) {
     fetch(`/api/companies/${companyId}/toggle`, {
         method: 'POST',
+        credentials: 'same-origin',
         headers: {
             'Content-Type': 'application/json',
             'X-CSRFToken': getCSRFToken()
@@ -624,6 +625,7 @@ function deleteCompany(companyId, companyName) {
     
     fetch(`/api/companies/${companyId}/delete`, {
         method: 'POST',
+        credentials: 'same-origin',
         headers: {
             'Content-Type': 'application/json',
             'X-CSRFToken': getCSRFToken()
