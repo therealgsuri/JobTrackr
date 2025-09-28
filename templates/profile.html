@@ -11,6 +11,13 @@
     transform: translateY(-2px);
     box-shadow: 0 4px 15px rgba(0,0,0,0.1);
 }
+/* Fix dropdown z-index issue */
+.company-card .dropdown-menu {
+    z-index: 1050 !important;
+}
+.company-card .dropdown.show {
+    z-index: 1050 !important;
+}
 .btn-loading {
     position: relative;
     pointer-events: none;
